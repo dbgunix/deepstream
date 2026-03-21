@@ -122,29 +122,29 @@ clone_or_update() {
     fi
 }
 
-# ── 1. MPP（静态）────────────────────────────────────────────────────────────
-section "MPP — Rockchip Media Process Platform（静态库）"
-
-if should_build mpp && need_build "librockchip_mpp.so"; then
-    clone_or_update mpp "https://github.com/rockchip-linux/mpp.git"
-
-    cmake -S "${SRC_DIR}/mpp" \
-          -B "${SRC_DIR}/mpp/build" \
-          -DRKPLATFORM=ON \
-          -DHAVE_DRM=ON \
-          -DBUILD_SHARED_LIBS=ON \
-          -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DCMAKE_INSTALL_PREFIX="${INSTALL_DIR}"
-
-    cmake --build  "${SRC_DIR}/mpp/build" -j"${JOBS}"
-    cmake --install "${SRC_DIR}/mpp/build"
-
-    # MPP 安装后头文件在 include/rockchip/，保持这个结构
-    info "MPP 动态库构建完成 → ${INSTALL_DIR}/lib/librockchip_mpp.so"
-else
-    should_build mpp || info "MPP 已跳过（--only 未指定）"
-fi
+# ── 1. MPP（使用系统自带的mpp库，自己编译的有点问题，暂时不编译了）────────────────────────────────────────────────────────────
+#section "MPP — Rockchip Media Process Platform（静态库）"
+#
+#if should_build mpp && need_build "librockchip_mpp.so"; then
+#    clone_or_update mpp "https://github.com/rockchip-linux/mpp.git"
+#
+#    cmake -S "${SRC_DIR}/mpp" \
+#          -B "${SRC_DIR}/mpp/build" \
+#          -DRKPLATFORM=ON \
+#          -DHAVE_DRM=ON \
+#          -DBUILD_SHARED_LIBS=ON \
+#          -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+#          -DCMAKE_BUILD_TYPE=Release \
+#          -DCMAKE_INSTALL_PREFIX="${INSTALL_DIR}"
+#
+#    cmake --build  "${SRC_DIR}/mpp/build" -j"${JOBS}"
+#    cmake --install "${SRC_DIR}/mpp/build"
+#
+#    # MPP 安装后头文件在 include/rockchip/，保持这个结构
+#    info "MPP 动态库构建完成 → ${INSTALL_DIR}/lib/librockchip_mpp.so"
+#else
+#    should_build mpp || info "MPP 已跳过（--only 未指定）"
+#fi
 
 # ── 2. RGA（静态）────────────────────────────────────────────────────────────
 section "RGA — Rockchip 2D Graphics Accelerator（动态库）"
@@ -172,6 +172,14 @@ if should_build rga && need_build "librga.so"; then
 
     cmake --build  "${SRC_DIR}/rga/build" -j"${JOBS}"
     cmake --install "${SRC_DIR}/rga/build"
+
+    # RGA 有些版本安装头文件在 include/，这里确保它们在 include/rga/（符合项目 #include <rga/rga.h> 要求）
+    mkdir -p "${INSTALL_DIR}/include/rga"
+    cp -rf "${SRC_DIR}/rga/include/"*.h "${INSTALL_DIR}/include/rga/" 2>/dev/null || true
+    if [[ -d "${SRC_DIR}/rga/im2d_api" ]]; then
+        cp -rf "${SRC_DIR}/rga/im2d_api/"*.h "${INSTALL_DIR}/include/rga/" 2>/dev/null || true
+        cp -rf "${SRC_DIR}/rga/im2d_api/"*.hpp "${INSTALL_DIR}/include/rga/" 2>/dev/null || true
+    fi
 
     info "RGA 动态库构建完成 → ${INSTALL_DIR}/lib/librga.so"
 else
@@ -246,8 +254,7 @@ if should_build zlmk && need_build "libmk_api.so"; then
           -DCMAKE_INSTALL_PREFIX="${INSTALL_DIR}"
 
     cmake --build  "${SRC_DIR}/ZLMediaKit/build" -j"${JOBS}" --target mk_api
-    cmake --install "${SRC_DIR}/ZLMediaKit/build" --component api 2>/dev/null \
-        || cmake --install "${SRC_DIR}/ZLMediaKit/build"
+    cmake --install "${SRC_DIR}/ZLMediaKit/build"
 
     # 确保 mk_mediakit.h 已安装到 include/
     ZLMK_HDR="${SRC_DIR}/ZLMediaKit/api/include/mk_mediakit.h"
