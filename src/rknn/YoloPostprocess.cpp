@@ -1,0 +1,324 @@
+#include "YoloPostprocess.h"
+#include "../common/Logger.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+// COCO 80 类别名称（简化版）
+static const char *kCocoLabels[] = {
+    "person",        "bicycle",      "car",
+    "motorcycle",    "airplane",     "bus",
+    "train",         "truck",        "boat",
+    "traffic light", "fire hydrant", "stop sign",
+    "parking meter", "bench",        "bird",
+    "cat",           "dog",          "horse",
+    "sheep",         "cow",          "elephant",
+    "bear",          "zebra",        "giraffe",
+    "backpack",      "umbrella",     "handbag",
+    "tie",           "suitcase",     "frisbee",
+    "skis",          "snowboard",    "sports ball",
+    "kite",          "baseball bat", "baseball glove",
+    "skateboard",    "surfboard",    "tennis racket",
+    "bottle",        "wine glass",   "cup",
+    "fork",          "knife",        "spoon",
+    "bowl",          "banana",       "apple",
+    "sandwich",      "orange",       "broccoli",
+    "carrot",        "hot dog",      "pizza",
+    "donut",         "cake",         "chair",
+    "couch",         "potted plant", "bed",
+    "dining table",  "toilet",       "tv",
+    "laptop",        "mouse",        "remote",
+    "keyboard",      "cell phone",   "microwave",
+    "oven",          "toaster",      "sink",
+    "refrigerator",  "book",         "clock",
+    "vase",          "scissors",     "teddy bear",
+    "hair drier",    "toothbrush"};
+static constexpr int kNumClasses = 80;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// IoU 计算
+// ─────────────────────────────────────────────────────────────────────────────
+
+float YoloPostprocess::iou(const DetectBox &a, const DetectBox &b) {
+  float inter_x1 = std::max(a.x1, b.x1);
+  float inter_y1 = std::max(a.y1, b.y1);
+  float inter_x2 = std::min(a.x2, b.x2);
+  float inter_y2 = std::min(a.y2, b.y2);
+
+  float inter_w = std::max(0.f, inter_x2 - inter_x1);
+  float inter_h = std::max(0.f, inter_y2 - inter_y1);
+  float inter_area = inter_w * inter_h;
+
+  float area_a = (a.x2 - a.x1) * (a.y2 - a.y1);
+  float area_b = (b.x2 - b.x1) * (b.y2 - b.y1);
+  float union_area = area_a + area_b - inter_area;
+
+  return (union_area > 0) ? inter_area / union_area : 0.f;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Non-Maximum Suppression
+// ─────────────────────────────────────────────────────────────────────────────
+
+std::vector<DetectBox> YoloPostprocess::nms(std::vector<DetectBox> &candidates,
+                                            float iou_thresh) {
+  // 按置信度降序排序
+  std::sort(
+      candidates.begin(), candidates.end(),
+      [](const DetectBox &a, const DetectBox &b) { return a.score > b.score; });
+
+  std::vector<bool> suppressed(candidates.size(), false);
+  std::vector<DetectBox> results;
+
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    if (suppressed[i])
+      continue;
+    results.push_back(candidates[i]);
+    for (size_t j = i + 1; j < candidates.size(); ++j) {
+      if (suppressed[j])
+        continue;
+      if (candidates[i].class_id != candidates[j].class_id)
+        continue;
+      if (iou(candidates[i], candidates[j]) > iou_thresh)
+        suppressed[j] = true;
+    }
+  }
+  return results;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// YOLOv5 三头解码
+// 输出格式：[batch, anchors * (5 + num_classes), h, w]
+// ─────────────────────────────────────────────────────────────────────────────
+
+std::vector<DetectBox>
+YoloPostprocess::decode_yolov5(const std::vector<rknn_output> &outputs,
+                               const std::vector<rknn_tensor_attr> &attrs,
+                               int input_w, int input_h, float conf_thresh) {
+  static const float anchors[3][6] = {
+      {10, 13, 16, 30, 33, 23},     // P3/8
+      {30, 61, 62, 45, 59, 119},    // P4/16
+      {116, 90, 156, 198, 373, 326} // P5/32
+  };
+
+  std::vector<DetectBox> candidates;
+
+  for (int head = 0; head < 3 && head < static_cast<int>(outputs.size());
+       ++head) {
+    const auto *data = static_cast<const float *>(outputs[head].buf);
+    // const auto &attr  = attrs[head];
+
+    // 推断特征图尺寸
+    int grid_h = input_h / (8 << head); // 80, 40, 20
+    int grid_w = input_w / (8 << head);
+    int num_anchors = 3;
+    int num_classes = kNumClasses;
+    int stride_w = input_w / grid_w;
+    int stride_h = input_h / grid_h;
+
+    for (int a = 0; a < num_anchors; ++a) {
+      float aw = anchors[head][a * 2];
+      float ah = anchors[head][a * 2 + 1];
+      for (int gy = 0; gy < grid_h; ++gy) {
+        for (int gx = 0; gx < grid_w; ++gx) {
+          int offset =
+              (a * grid_h * grid_w + gy * grid_w + gx) * (5 + num_classes);
+          float obj = 1.f / (1.f + std::exp(-data[offset + 4]));
+          if (obj < conf_thresh)
+            continue;
+
+          float cx =
+              (1.f / (1.f + std::exp(-data[offset + 0])) + gx) * stride_w;
+          float cy =
+              (1.f / (1.f + std::exp(-data[offset + 1])) + gy) * stride_h;
+          float bw = std::exp(data[offset + 2]) * aw;
+          float bh = std::exp(data[offset + 3]) * ah;
+
+          for (int c = 0; c < num_classes; ++c) {
+            float cls_score = 1.f / (1.f + std::exp(-data[offset + 5 + c]));
+            float score = obj * cls_score;
+            if (score < conf_thresh)
+              continue;
+
+            DetectBox box;
+            box.x1 = cx - bw / 2;
+            box.y1 = cy - bh / 2;
+            box.x2 = cx + bw / 2;
+            box.y2 = cy + bh / 2;
+            box.score = score;
+            box.class_id = c;
+            box.label = (c < kNumClasses) ? kCocoLabels[c] : "unknown";
+            candidates.push_back(box);
+          }
+        }
+      }
+    }
+  }
+  return candidates;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// YOLOv8 6-头解码 (3 scales * {reg, cls})
+// reg shape: [1, 1, 4, H*W]  cls shape: [1, 80, H, W]
+// ─────────────────────────────────────────────────────────────────────────────
+
+std::vector<DetectBox>
+YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
+                               const std::vector<rknn_tensor_attr> &attrs,
+                               int input_w, int input_h, float conf_thresh) {
+  std::vector<DetectBox> candidates;
+
+  // 如果只有 1 个输出，走旧的合并路径
+  if (outputs.size() == 1) {
+    const auto *data = static_cast<const float *>(outputs[0].buf);
+    const auto &attr = attrs[0];
+    int num_boxes = 0;
+    bool is_nchw = true;
+    for (uint32_t i = 0; i < attr.n_dims; ++i) {
+      if (attr.dims[i] == static_cast<uint32_t>(4 + kNumClasses)) {
+        if (i == attr.n_dims - 1) is_nchw = false;
+        for (uint32_t j = 0; j < attr.n_dims; ++j) {
+           if (attr.dims[j] != 1 && attr.dims[j] != static_cast<uint32_t>(4 + kNumClasses))
+             num_boxes = attr.dims[j];
+        }
+        break;
+      }
+    }
+    if (num_boxes <= 0) return candidates;
+    for (int i = 0; i < num_boxes; ++i) {
+        float cx, cy, bw, bh;
+        int best_cls = 0; float best_score = 0.f;
+        if (is_nchw) {
+            cx = data[0*num_boxes+i]; cy = data[1*num_boxes+i];
+            bw = data[2*num_boxes+i]; bh = data[3*num_boxes+i];
+            for (int c = 0; c < kNumClasses; ++c) {
+                float s = data[(4+c)*num_boxes+i];
+                if (s > best_score) { best_score = s; best_cls = c; }
+            }
+        } else {
+            const float *b = data + i * (4 + kNumClasses);
+            cx = b[0]; cy = b[1]; bw = b[2]; bh = b[3];
+            for (int c = 0; c < kNumClasses; ++c) {
+                if (b[4+c] > best_score) { best_score = b[4+c]; best_cls = c; }
+            }
+        }
+        if (!(best_score >= conf_thresh)) continue;
+        DetectBox box;
+        box.x1 = cx - bw/2; box.y1 = cy - bh/2; box.x2 = cx + bw/2; box.y2 = cy + bh/2;
+        box.score = best_score; box.class_id = best_cls;
+        box.label = (best_cls < kNumClasses) ? kCocoLabels[best_cls] : "unknown";
+        candidates.push_back(box);
+    }
+    return candidates;
+  }
+
+  // 6-头路径 (reg0, cls0, reg1, cls1, reg2, cls2)
+  if (outputs.size() < 6) return candidates;
+
+  int strides[3] = {8, 16, 32};
+  for (int h = 0; h < 3; ++h) {
+    int stride = strides[h];
+    int grid_h = input_h / stride;
+    int grid_w = input_w / stride;
+    int num_grid = grid_h * grid_w;
+
+    // outputs[h*2]   -> reg  [1, 1, 4, num_grid]
+    // outputs[h*2+1] -> cls  [1, 80, grid_h, grid_w]
+    const float *reg_data = static_cast<const float *>(outputs[h * 2].buf);
+    const float *cls_data = static_cast<const float *>(outputs[h * 2 + 1].buf);
+
+    for (int gy = 0; gy < grid_h; ++gy) {
+      for (int gx = 0; gx < grid_w; ++gx) {
+        int g = gy * grid_w + gx;
+
+        // 找该 grid 下最大类别分
+        int best_cls = 0;
+        float best_score = -100.0f; // raw logit
+        for (int c = 0; c < kNumClasses; ++c) {
+          float s = cls_data[c * num_grid + g];
+          if (s > best_score) {
+            best_score = s;
+            best_cls = c;
+          }
+        }
+
+        // 快速过滤：如果原始 logit 分值太低，直接跳过 sigmoid (exp)
+        // conf_thresh = 0.25 -> logit_thresh = -1.1 (约为 1/(1+e^1.1))
+        // 这里粗略判断 best_score < -2.0 (约为 0.12)
+        if (best_score < -2.0f) continue;
+
+        // 应用 Sigmoid 到分值
+        float score = 1.0f / (1.0f + std::exp(-best_score));
+        if (score < conf_thresh) continue;
+
+        // YOLOv8 典型输出为 l, t, r, b (距离网格中心/点的距离)
+        // 这里的中心点通常按 (gx + 0.5), (gy + 0.5) 计算，但部分 RKNN 转换逻辑直接按 gx, gy 偏移
+        float l = reg_data[0 * num_grid + g];
+        float t = reg_data[1 * num_grid + g];
+        float r = reg_data[2 * num_grid + g];
+        float b = reg_data[3 * num_grid + g];
+
+        float cx = (static_cast<float>(gx) + 0.5f) * static_cast<float>(stride);
+        float cy = (static_cast<float>(gy) + 0.5f) * static_cast<float>(stride);
+
+        DetectBox box;
+        box.x1 = cx - l * static_cast<float>(stride);
+        box.y1 = cy - t * static_cast<float>(stride);
+        box.x2 = cx + r * static_cast<float>(stride);
+        box.y2 = cy + b * static_cast<float>(stride);
+        box.score = score;
+        box.class_id = best_cls;
+        box.label = (best_cls < kNumClasses) ? kCocoLabels[best_cls] : "unknown";
+        candidates.push_back(box);
+
+        static int debug_count = 0;
+        if (debug_count++ % 1000 == 0) {
+            LOG_DEBUG("YoloPostprocess", "Found: cls=%d(%.2f) raw=[%.1f,%.1f,%.1f,%.1f] @grid(%d,%d) scale=%d",
+                      best_cls, score, l, t, r, b, gx, gy, stride);
+        }
+      }
+    }
+  }
+
+  return candidates;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 公开接口
+// ─────────────────────────────────────────────────────────────────────────────
+
+std::vector<DetectBox>
+YoloPostprocess::decode(const std::vector<rknn_output> &outputs,
+                        const std::vector<rknn_tensor_attr> &attrs, int input_w,
+                        int input_h, float conf_thresh, float nms_thresh) {
+  std::vector<DetectBox> candidates;
+
+  // 根据输出头数量和结构自动区分
+  if (outputs.size() == 3) {
+    // 典型 YOLOv5 是 3 个合并头 [1, 3*(5+80), H, W]
+    candidates = decode_yolov5(outputs, attrs, input_w, input_h, conf_thresh);
+  } else {
+    // 1 个头（YOLOv8 合并）或 6 个头（YOLOv8 原始）都走 decode_yolov8
+    candidates = decode_yolov8(outputs, attrs, input_w, input_h, conf_thresh);
+  }
+
+  return nms(candidates, nms_thresh);
+}
+
+void YoloPostprocess::restore_coords(std::vector<DetectBox> &boxes, float scale,
+                                     int pad_x, int pad_y, int orig_w,
+                                     int orig_h) {
+  for (auto &box : boxes) {
+    float ox1 = box.x1, oy1 = box.y1;
+    box.x1 = std::max(0.f, (box.x1 - (float)pad_x) / scale);
+    box.y1 = std::max(0.f, (box.y1 - (float)pad_y) / scale);
+    box.x2 = std::min((float)orig_w, (box.x2 - (float)pad_x) / scale);
+    box.y2 = std::min((float)orig_h, (box.y2 - (float)pad_y) / scale);
+
+    static int rest_count = 0;
+    if (rest_count++ % 1000 == 0) {
+        LOG_DEBUG("YoloPostprocess", "Restore: [%.1f, %.1f] -> [%.1f, %.1f] scale=%.3f img=%dx%d",
+                  ox1, oy1, box.x1, box.y1, scale, orig_w, orig_h);
+    }
+  }
+}
