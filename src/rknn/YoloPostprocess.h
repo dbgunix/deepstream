@@ -33,7 +33,8 @@ public:
         const std::vector<rknn_output> &outputs,
         const std::vector<rknn_tensor_attr> &attrs,
         int input_w, int input_h,
-        float conf_thresh, float nms_thresh
+        float conf_thresh, float nms_thresh,
+        bool is_quantized = false
     );
 
     /**
@@ -51,11 +52,12 @@ public:
                                 int orig_w, int orig_h);
 
 private:
-    // YOLOv5 三头解码
+    // YOLOv5 三头解码（支持 float32 和 INT8 量化模式）
     static std::vector<DetectBox> decode_yolov5(
         const std::vector<rknn_output> &outputs,
         const std::vector<rknn_tensor_attr> &attrs,
-        int input_w, int input_h, float conf_thresh);
+        int input_w, int input_h, float conf_thresh,
+        bool is_quantized);
 
     // YOLOv8 两头解码（box + cls 分离格式）
     static std::vector<DetectBox> decode_yolov8(

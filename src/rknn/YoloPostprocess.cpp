@@ -35,6 +35,11 @@ static const char *kCocoLabels[] = {
     "hair drier",    "toothbrush"};
 static constexpr int kNumClasses = 80;
 
+// INT8 反量化辅助函数（affine quantization：f = (q - zp) * scale）
+static inline float deqnt(int8_t q, int32_t zp, float scale) {
+    return (static_cast<float>(q) - static_cast<float>(zp)) * scale;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // IoU 计算
 // ─────────────────────────────────────────────────────────────────────────────
@@ -94,7 +99,8 @@ std::vector<DetectBox> YoloPostprocess::nms(std::vector<DetectBox> &candidates,
 std::vector<DetectBox>
 YoloPostprocess::decode_yolov5(const std::vector<rknn_output> &outputs,
                                const std::vector<rknn_tensor_attr> &attrs,
-                               int input_w, int input_h, float conf_thresh) {
+                               int input_w, int input_h, float conf_thresh,
+                               bool is_quantized) {
   static const float anchors[3][6] = {
       {10, 13, 16, 30, 33, 23},     // P3/8
       {30, 61, 62, 45, 59, 119},    // P4/16
@@ -105,50 +111,109 @@ YoloPostprocess::decode_yolov5(const std::vector<rknn_output> &outputs,
 
   for (int head = 0; head < 3 && head < static_cast<int>(outputs.size());
        ++head) {
-    const auto *data = static_cast<const float *>(outputs[head].buf);
-    // const auto &attr  = attrs[head];
 
-    // 推断特征图尺寸
     int grid_h = input_h / (8 << head); // 80, 40, 20
     int grid_w = input_w / (8 << head);
     int num_anchors = 3;
     int num_classes = kNumClasses;
     int stride_w = input_w / grid_w;
     int stride_h = input_h / grid_h;
+    int grid_len = grid_h * grid_w;
 
-    for (int a = 0; a < num_anchors; ++a) {
-      float aw = anchors[head][a * 2];
-      float ah = anchors[head][a * 2 + 1];
-      for (int gy = 0; gy < grid_h; ++gy) {
-        for (int gx = 0; gx < grid_w; ++gx) {
-          int offset =
-              (a * grid_h * grid_w + gy * grid_w + gx) * (5 + num_classes);
-          float obj = 1.f / (1.f + std::exp(-data[offset + 4]));
-          if (obj < conf_thresh)
-            continue;
+    if (is_quantized) {
+      // ── INT8 量化路径：直接读 INT8 数据 + 量化参数反量化（速度比 want_float=1 快 100x）
+      const int8_t *data = static_cast<const int8_t *>(outputs[head].buf);
+      int32_t zp    = attrs[head].zp;
+      float   scale = attrs[head].scale;
 
-          float cx =
-              (1.f / (1.f + std::exp(-data[offset + 0])) + gx) * stride_w;
-          float cy =
-              (1.f / (1.f + std::exp(-data[offset + 1])) + gy) * stride_h;
-          float bw = std::exp(data[offset + 2]) * aw;
-          float bh = std::exp(data[offset + 3]) * ah;
+      // unsigmoid 阈值 -> INT8 阈值（提前计算，避免内层循环计算）
+      float thres_f  = -std::log(1.f / conf_thresh - 1.f); // unsigmoid(conf_thresh)
+      float thres_qf = thres_f / scale + zp;
+      int8_t thres_i8 = static_cast<int8_t>(
+          std::max(-128.f, std::min(127.f, thres_qf)));
 
-          for (int c = 0; c < num_classes; ++c) {
-            float cls_score = 1.f / (1.f + std::exp(-data[offset + 5 + c]));
-            float score = obj * cls_score;
-            if (score < conf_thresh)
-              continue;
+      for (int a = 0; a < num_anchors; ++a) {
+        float aw = anchors[head][a * 2];
+        float ah = anchors[head][a * 2 + 1];
+        for (int gy = 0; gy < grid_h; ++gy) {
+          for (int gx = 0; gx < grid_w; ++gx) {
+            int base = (a * (5 + num_classes)) * grid_len + gy * grid_w + gx;
+            int8_t obj_i8 = data[base + 4 * grid_len];
+            if (obj_i8 < thres_i8) continue;
+
+            // 找最大类别分（INT8 域内对比，不需要反量化）
+            int best_cls = 0;
+            int8_t best_cls_i8 = data[base + 5 * grid_len];
+            for (int c = 1; c < num_classes; ++c) {
+              int8_t s = data[base + (5 + c) * grid_len];
+              if (s > best_cls_i8) { best_cls_i8 = s; best_cls = c; }
+            }
+            if (best_cls_i8 < thres_i8) continue;
+
+            // 反量化并计算分数
+            float obj  = 1.f / (1.f + std::exp(-(deqnt(obj_i8,      zp, scale))));
+            float cls  = 1.f / (1.f + std::exp(-(deqnt(best_cls_i8, zp, scale))));
+            float score = obj * cls;
+            if (score < conf_thresh) continue;
+
+            // YOLOv5 v5+ 缩放 sigmoid 公式（与参考实现一致）：
+            //   cx = (sigmoid(tx) * 2 - 0.5 + gx) * stride
+            //   bw = (sigmoid(tw) * 2)² * anchor_w
+            float sig_tx = 1.f / (1.f + std::exp(-deqnt(data[base + 0 * grid_len], zp, scale)));
+            float sig_ty = 1.f / (1.f + std::exp(-deqnt(data[base + 1 * grid_len], zp, scale)));
+            float sig_tw = 1.f / (1.f + std::exp(-deqnt(data[base + 2 * grid_len], zp, scale)));
+            float sig_th = 1.f / (1.f + std::exp(-deqnt(data[base + 3 * grid_len], zp, scale)));
+
+            float cx = (sig_tx * 2.f - 0.5f + gx) * stride_w;
+            float cy = (sig_ty * 2.f - 0.5f + gy) * stride_h;
+            float bw  = (sig_tw * 2.f) * (sig_tw * 2.f) * aw;
+            float bh  = (sig_th * 2.f) * (sig_th * 2.f) * ah;
 
             DetectBox box;
-            box.x1 = cx - bw / 2;
-            box.y1 = cy - bh / 2;
-            box.x2 = cx + bw / 2;
-            box.y2 = cy + bh / 2;
-            box.score = score;
-            box.class_id = c;
-            box.label = (c < kNumClasses) ? kCocoLabels[c] : "unknown";
+            box.x1 = cx - bw / 2; box.y1 = cy - bh / 2;
+            box.x2 = cx + bw / 2; box.y2 = cy + bh / 2;
+            box.score = score; box.class_id = best_cls;
+            box.label = (best_cls < kNumClasses) ? kCocoLabels[best_cls] : "unknown";
             candidates.push_back(box);
+          }
+        }
+      }
+    } else {
+      // ── float32 路径（want_float=1 时，或模型本身输出 float）
+      const float *data = static_cast<const float *>(outputs[head].buf);
+      for (int a = 0; a < num_anchors; ++a) {
+        float aw = anchors[head][a * 2];
+        float ah = anchors[head][a * 2 + 1];
+        for (int gy = 0; gy < grid_h; ++gy) {
+          for (int gx = 0; gx < grid_w; ++gx) {
+            int offset =
+                (a * grid_h * grid_w + gy * grid_w + gx) * (5 + num_classes);
+            float obj = 1.f / (1.f + std::exp(-data[offset + 4]));
+            if (obj < conf_thresh) continue;
+
+            // YOLOv5 v5+ 缩放 sigmoid 公式
+            float sig0 = 1.f / (1.f + std::exp(-data[offset + 0]));
+            float sig1 = 1.f / (1.f + std::exp(-data[offset + 1]));
+            float sig2 = 1.f / (1.f + std::exp(-data[offset + 2]));
+            float sig3 = 1.f / (1.f + std::exp(-data[offset + 3]));
+
+            float cx = (sig0 * 2.f - 0.5f + gx) * stride_w;
+            float cy = (sig1 * 2.f - 0.5f + gy) * stride_h;
+            float bw  = (sig2 * 2.f) * (sig2 * 2.f) * aw;
+            float bh  = (sig3 * 2.f) * (sig3 * 2.f) * ah;
+
+            for (int c = 0; c < num_classes; ++c) {
+              float cls_score = 1.f / (1.f + std::exp(-data[offset + 5 + c]));
+              float score = obj * cls_score;
+              if (score < conf_thresh) continue;
+
+              DetectBox box;
+              box.x1 = cx - bw / 2; box.y1 = cy - bh / 2;
+              box.x2 = cx + bw / 2; box.y2 = cy + bh / 2;
+              box.score = score; box.class_id = c;
+              box.label = (c < kNumClasses) ? kCocoLabels[c] : "unknown";
+              candidates.push_back(box);
+            }
           }
         }
       }
@@ -290,13 +355,14 @@ YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
 std::vector<DetectBox>
 YoloPostprocess::decode(const std::vector<rknn_output> &outputs,
                         const std::vector<rknn_tensor_attr> &attrs, int input_w,
-                        int input_h, float conf_thresh, float nms_thresh) {
+                        int input_h, float conf_thresh, float nms_thresh,
+                        bool is_quantized) {
   std::vector<DetectBox> candidates;
 
   // 根据输出头数量和结构自动区分
   if (outputs.size() == 3) {
     // 典型 YOLOv5 是 3 个合并头 [1, 3*(5+80), H, W]
-    candidates = decode_yolov5(outputs, attrs, input_w, input_h, conf_thresh);
+    candidates = decode_yolov5(outputs, attrs, input_w, input_h, conf_thresh, is_quantized);
   } else {
     // 1 个头（YOLOv8 合并）或 6 个头（YOLOv8 原始）都走 decode_yolov8
     candidates = decode_yolov8(outputs, attrs, input_w, input_h, conf_thresh);

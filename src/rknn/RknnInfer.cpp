@@ -222,9 +222,20 @@ bool RknnInfer::infer(const DmaBuf *rgb_buf,
         return false;
     }
 
+    // 仅对 YOLOv5（3头输出）且 INT8 量化模型启用直接 INT8 读取优化：
+    //   - YOLOv5 INT8: want_float=0，后处理自己用 zp/scale 反量化（速度快 ~100x）
+    //   - YOLOv8（任意量化类型）: 始终 want_float=1，让驱动做转换
+    //     （decode_yolov8 内部始终按 float* 读取，若设 want_float=0 会读到乱码）
+    bool is_yolov5 = (n_outputs_ == 3);
+    bool output_is_quantized = false;
+    if (is_yolov5 && !output_attrs_.empty()) {
+        auto t = output_attrs_[0].type;
+        output_is_quantized = (t == RKNN_TENSOR_INT8 || t == RKNN_TENSOR_UINT8);
+    }
+
     std::vector<rknn_output> outputs(n_outputs_);
     for (int i = 0; i < n_outputs_; ++i) {
-        outputs[i].want_float  = 1;
+        outputs[i].want_float  = output_is_quantized ? 0 : 1;
         outputs[i].is_prealloc = 0;
         outputs[i].index       = i;
     }
@@ -244,7 +255,8 @@ bool RknnInfer::infer(const DmaBuf *rgb_buf,
     results = YoloPostprocess::decode(
         outputs, output_attrs_,
         input_w_, input_h_,
-        conf_thresh_, nms_thresh_);
+        conf_thresh_, nms_thresh_,
+        output_is_quantized);
 
     YoloPostprocess::restore_coords(
         results,
