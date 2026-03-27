@@ -230,7 +230,8 @@ YoloPostprocess::decode_yolov5(const std::vector<rknn_output> &outputs,
 std::vector<DetectBox>
 YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
                                const std::vector<rknn_tensor_attr> &attrs,
-                               int input_w, int input_h, float conf_thresh) {
+                               int input_w, int input_h, float conf_thresh,
+                               bool is_quantized) {
   std::vector<DetectBox> candidates;
 
   // 如果只有 1 个输出，走旧的合并路径
@@ -287,44 +288,41 @@ YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
     int grid_w = input_w / stride;
     int num_grid = grid_h * grid_w;
 
-    // outputs[h*2]   -> reg  [1, 1, 4, num_grid]
-    // outputs[h*2+1] -> cls  [1, 80, grid_h, grid_w]
-    const float *reg_data = static_cast<const float *>(outputs[h * 2].buf);
-    const float *cls_data = static_cast<const float *>(outputs[h * 2 + 1].buf);
+    if (is_quantized) {
+      // ── INT8 量化路径：直接读 int8 字节 ─────────────────────────────────────
+      const int8_t *reg_data = static_cast<const int8_t *>(outputs[h * 2].buf);
+      const int8_t *cls_data = static_cast<const int8_t *>(outputs[h * 2 + 1].buf);
+      
+      int32_t reg_zp = attrs[h * 2].zp;
+      float reg_scale = attrs[h * 2].scale;
+      int32_t cls_zp = attrs[h * 2 + 1].zp;
+      float cls_scale = attrs[h * 2 + 1].scale;
 
-    for (int gy = 0; gy < grid_h; ++gy) {
-      for (int gx = 0; gx < grid_w; ++gx) {
-        int g = gy * grid_w + gx;
+      // 分数阈值 -> 原始 logit 阈值（反向推导，避免循环内 sigmoid）
+      // score = 1/(1+e^-logit) -> logit = -log(1/score - 1)
+      float logit_thresh = -std::log(1.0f / conf_thresh - 1.0f);
+      // logit 阈值 -> INT8 阈值
+      // logit = (q - zp) * scale -> q = logit / scale + zp
+      int8_t thres_i8 = static_cast<int8_t>(std::max(-128.0f, std::min(127.0f, logit_thresh / cls_scale + cls_zp)));
 
-        // 找该 grid 下最大类别分
+      for (int g = 0; g < num_grid; ++g) {
+        int8_t max_cls_i8 = cls_data[0 * num_grid + g];
         int best_cls = 0;
-        float best_score = -100.0f; // raw logit
-        for (int c = 0; c < kNumClasses; ++c) {
-          float s = cls_data[c * num_grid + g];
-          if (s > best_score) {
-            best_score = s;
-            best_cls = c;
-          }
+        for (int c = 1; c < kNumClasses; ++c) {
+          int8_t s = cls_data[c * num_grid + g];
+          if (s > max_cls_i8) { max_cls_i8 = s; best_cls = c; }
         }
+        if (max_cls_i8 < thres_i8) continue;
 
-        // 快速过滤：如果原始 logit 分值太低，直接跳过 sigmoid (exp)
-        // conf_thresh = 0.25 -> logit_thresh = -1.1 (约为 1/(1+e^1.1))
-        // 这里粗略判断 best_score < -2.0 (约为 0.12)
-        if (best_score < -2.0f) continue;
+        float score = 1.0f / (1.0f + std::exp(-deqnt(max_cls_i8, cls_zp, cls_scale)));
+        
+        float l = deqnt(reg_data[0 * num_grid + g], reg_zp, reg_scale);
+        float t = deqnt(reg_data[1 * num_grid + g], reg_zp, reg_scale);
+        float r = deqnt(reg_data[2 * num_grid + g], reg_zp, reg_scale);
+        float b = deqnt(reg_data[3 * num_grid + g], reg_zp, reg_scale);
 
-        // 应用 Sigmoid 到分值
-        float score = 1.0f / (1.0f + std::exp(-best_score));
-        if (score < conf_thresh) continue;
-
-        // YOLOv8 典型输出为 l, t, r, b (距离网格中心/点的距离)
-        // 这里的中心点通常按 (gx + 0.5), (gy + 0.5) 计算，但部分 RKNN 转换逻辑直接按 gx, gy 偏移
-        float l = reg_data[0 * num_grid + g];
-        float t = reg_data[1 * num_grid + g];
-        float r = reg_data[2 * num_grid + g];
-        float b = reg_data[3 * num_grid + g];
-
-        float cx = (static_cast<float>(gx) + 0.5f) * static_cast<float>(stride);
-        float cy = (static_cast<float>(gy) + 0.5f) * static_cast<float>(stride);
+        float cx = (static_cast<float>(g % grid_w) + 0.5f) * static_cast<float>(stride);
+        float cy = (static_cast<float>(g / grid_w) + 0.5f) * static_cast<float>(stride);
 
         DetectBox box;
         box.x1 = cx - l * static_cast<float>(stride);
@@ -335,15 +333,43 @@ YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
         box.class_id = best_cls;
         box.label = (best_cls < kNumClasses) ? kCocoLabels[best_cls] : "unknown";
         candidates.push_back(box);
-
-        static int debug_count = 0;
-        if (debug_count++ % 1000 == 0) {
-            LOG_DEBUG("YoloPostprocess", "Found: cls=%d(%.2f) raw=[%.1f,%.1f,%.1f,%.1f] @grid(%d,%d) scale=%d",
-                      best_cls, score, l, t, r, b, gx, gy, stride);
+      }
+    } else {
+      // ── float32 路径（want_float=1） ────────────────────────────────────────
+      const float *reg_data = static_cast<const float *>(outputs[h * 2].buf);
+      const float *cls_data = static_cast<const float *>(outputs[h * 2 + 1].buf);
+      for (int g = 0; g < num_grid; ++g) {
+        float best_score_raw = cls_data[0 * num_grid + g];
+        int best_cls = 0;
+        for (int c = 1; c < kNumClasses; ++c) {
+          float s = cls_data[c * num_grid + g];
+          if (s > best_score_raw) { best_score_raw = s; best_cls = c; }
         }
+        if (best_score_raw < -2.0f) continue;
+        float score = 1.0f / (1.0f + std::exp(-best_score_raw));
+        if (score < conf_thresh) continue;
+
+        float l = reg_data[0 * num_grid + g];
+        float t = reg_data[1 * num_grid + g];
+        float r = reg_data[2 * num_grid + g];
+        float b = reg_data[3 * num_grid + g];
+
+        float cx = (static_cast<float>(g % grid_w) + 0.5f) * static_cast<float>(stride);
+        float cy = (static_cast<float>(g / grid_w) + 0.5f) * static_cast<float>(stride);
+
+        DetectBox box;
+        box.x1 = cx - l * static_cast<float>(stride);
+        box.y1 = cy - t * static_cast<float>(stride);
+        box.x2 = cx + r * static_cast<float>(stride);
+        box.y2 = cy + b * static_cast<float>(stride);
+        box.score = score;
+        box.class_id = best_cls;
+        box.label = (best_cls < kNumClasses) ? kCocoLabels[best_cls] : "unknown";
+        candidates.push_back(box);
       }
     }
   }
+
 
   return candidates;
 }
@@ -365,8 +391,10 @@ YoloPostprocess::decode(const std::vector<rknn_output> &outputs,
     candidates = decode_yolov5(outputs, attrs, input_w, input_h, conf_thresh, is_quantized);
   } else {
     // 1 个头（YOLOv8 合并）或 6 个头（YOLOv8 原始）都走 decode_yolov8
-    candidates = decode_yolov8(outputs, attrs, input_w, input_h, conf_thresh);
+    candidates =
+        decode_yolov8(outputs, attrs, input_w, input_h, conf_thresh, is_quantized);
   }
+
 
   return nms(candidates, nms_thresh);
 }

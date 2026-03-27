@@ -396,6 +396,12 @@ DmaBuf *RgaOsd::draw_combined(const DecodedFramePtr &frame,
         dst_hs = out->hor_stride;
         dst_vs = out->ver_stride;
 
+        if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+            LOG_WARN("RgaOsd", "Invalid dimensions: src %dx%d -> dst %dx%d, skipping RGA",
+                     src_w, src_h, dst_w, dst_h);
+            return nullptr;
+        }
+
         rga_buffer_t src_b = wrapbuffer_fd(frame->dma_fd, src_w, src_h, RK_FORMAT_YCbCr_420_SP, frame->hor_stride, frame->ver_stride);
         rga_buffer_t dst_b = wrapbuffer_fd(out->fd, dst_w, dst_h, RK_FORMAT_YCbCr_420_SP, dst_hs, dst_vs);
         

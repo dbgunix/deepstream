@@ -314,13 +314,15 @@ bool MultiStreamPipeline::init(const Config &cfg) {
         if (!ch->init(cfg, cfg.input_urls[i],
                       [this, i](DecodedFramePtr f) { 
                           uint64_t seq = f->seq;
-                          if (!infer_pool_.submit(std::move(f))) {
-                              // 如果推理池丢帧，通知 OutputManager 该 seq 已丢弃，避免重排挂起
-                              auto dropped = std::make_shared<InferResult>();
-                              dropped->channel_id = i;
-                              dropped->seq = seq;
-                              dropped->is_dropped = true;
-                              output_mgr_.on_infer_result(dropped);
+                          auto rejected = infer_pool_.submit(std::move(f));
+                          if (rejected) {
+                              // 如果推理池拒绝该帧，我们构造一个带原帧的 bypass 结果
+                              auto res = std::make_shared<InferResult>();
+                              res->channel_id = i;
+                              res->seq = seq;
+                              res->is_dropped = true; 
+                              res->frame = std::move(rejected); // 核心：把原图还给输出层
+                              output_mgr_.on_infer_result(res);
                           }
                       })) {
             LOG_ERROR(TAG, "StreamChannel[%d] init failed", i);

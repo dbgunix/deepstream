@@ -41,8 +41,12 @@ public:
     void start();
     void stop();
 
-    // 向共享队列提交解码帧，返回 false 表示队列满并发生丢帧
-    bool submit(DecodedFramePtr frame);
+    /**
+     * 向推理队列提交帧。
+     * - 如果成功，返回 {} (nullptr equivalent)。
+     * - 如果因为队列满被拒绝，返回原始的 frame，供调用者 Bypass 走非推理输出路径。
+     */
+    DecodedFramePtr submit(DecodedFramePtr frame);
 
     // ── 状态查询（可跨线程安全读取）──────────────────────────────────────────
     int      num_workers()     const { return static_cast<int>(workers_.size()); }

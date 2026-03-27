@@ -59,11 +59,13 @@ private:
         int input_w, int input_h, float conf_thresh,
         bool is_quantized);
 
-    // YOLOv8 两头解码（box + cls 分离格式）
+    // YOLOv8 两头解码（box + cls 分离格式，支持 float32 和 INT8 量化模式）
     static std::vector<DetectBox> decode_yolov8(
         const std::vector<rknn_output> &outputs,
         const std::vector<rknn_tensor_attr> &attrs,
-        int input_w, int input_h, float conf_thresh);
+        int input_w, int input_h, float conf_thresh,
+        bool is_quantized);
+
 
     // Non-Maximum Suppression
     static std::vector<DetectBox> nms(std::vector<DetectBox> &candidates,

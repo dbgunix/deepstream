@@ -96,19 +96,22 @@ void InferWorkerPool::stop() {
              static_cast<unsigned long long>(dropped_infer_.load()));
 }
 
-bool InferWorkerPool::submit(DecodedFramePtr frame) {
-    const int ch_id = frame ? frame->channel_id : -1;
-    bool ok = infer_queue_.push_or_drop(std::move(frame));
-    if (!ok) {
+DecodedFramePtr InferWorkerPool::submit(DecodedFramePtr frame) {
+    if (!frame) return nullptr;
+    const int ch_id = frame->channel_id;
+    
+    // 改用 try_push：如果满了，它会把 frame 还给我们
+    auto rejected = infer_queue_.try_push(std::move(frame));
+    if (rejected.has_value()) {
         uint64_t tot = dropped_infer_.fetch_add(1, std::memory_order_relaxed) + 1;
         if (tot % 1000 == 1) {
-            LOG_DEBUG(TAG, "ch%d frame dropped: infer_queue full (depth=%zu/cap=%zu total_drop=%llu)", 
+            LOG_DEBUG(TAG, "ch%d bypass inference: infer_queue full (depth=%zu/cap=%zu total_skipped=%llu)", 
                       ch_id, infer_queue_.size(), infer_queue_.max_size(), 
                       (unsigned long long)tot);
         }
-        return false;
+        return std::move(rejected.value());
     }
-    return ok;
+    return nullptr;
 }
 
 uint64_t InferWorkerPool::total_inferred() const {

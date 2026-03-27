@@ -24,6 +24,7 @@ public:
     // 入队（满时丢弃最旧帧，返回 false 表示发生了丢弃）
     bool push_or_drop(T item) {
         std::lock_guard<std::mutex> lk(mu_);
+        if (stop_) return false;
         bool dropped = false;
         if (q_.size() >= max_size_) {
             q_.pop(); // 丢弃最旧帧
@@ -32,6 +33,21 @@ public:
         q_.push(std::move(item));
         cv_.notify_one();
         return !dropped;
+    }
+
+    /**
+     * 尝试入队（不阻塞，不丢弃）。
+     * - 如果队列已满，返回原始 item（包装在 optional 中）。
+     * - 如果成功，返回 std::nullopt (empty optional)。
+     */
+    std::optional<T> try_push(T item) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (stop_ || q_.size() >= max_size_) {
+            return std::move(item); 
+        }
+        q_.push(std::move(item));
+        cv_.notify_one();
+        return std::nullopt;
     }
 
     // 阻塞出队（timeout_ms=0 无限等待）
