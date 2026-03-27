@@ -1,6 +1,7 @@
 #include "FrameCompositor.h"
 #include "../common/Logger.h"
 #include "../common/AlignUtils.h"
+#include "../rga/RgaLock.h"
 
 #include <rga/rga.h>
 #include <rga/im2d.h>
@@ -135,7 +136,12 @@ bool FrameCompositor::blit_channel(DmaBuf *canvas,
     // ！坐标和尺寸已在 compute_layout 中对齐到偶数
     im_rect dst_rect = {cell.x, cell.y, cell.w, cell.h};
 
-    IM_STATUS status = improcess(src, dst, {}, src_rect, dst_rect, {}, IM_SYNC);
+    IM_STATUS status = IM_STATUS_FAILED;
+    {
+        RgaLock::Guard rga_guard;
+        status = improcess(src, dst, {}, src_rect, dst_rect, {}, IM_SYNC);
+    }
+    
     if (status != IM_STATUS_SUCCESS) {
         LOG_WARN(TAG, "improcess for ch%d failed: %s",
                  result->channel_id, imStrError(status));
@@ -177,7 +183,10 @@ bool FrameCompositor::blit_channel(DmaBuf *canvas,
             if (bw <= 4 || bh <= 4) continue;
 
             im_rect rect = {x1, y1, bw, bh};
-            imrectangle(canvas_buf, rect, RgaOsd::class_color(box.class_id), 2);
+            {
+                RgaLock::Guard rga_guard;
+                imrectangle(canvas_buf, rect, RgaOsd::class_color(box.class_id), 2);
+            }
         }
     }
 

@@ -253,56 +253,84 @@ void RgaOsd::draw_rectangle(int dma_fd, float fx1, float fy1, float fx2, float f
 // ─────────────────────────────────────────────────────────────────────────────
 DmaBuf *RgaOsd::draw(const DecodedFramePtr &frame,
                       const std::vector<DetectBox> &boxes) {
-    if (!inited_ || !frame) return nullptr;
+    if (!inited_ || !frame || frame->dma_fd < 0) return nullptr;
 
-    DmaBuf *out  = nullptr;
-    bool    own  = false;
-    void   *vptr = frame->virt_addr;
+    const int src_w = frame->width;
+    const int src_h = frame->height;
+    
+    int dst_w = width_;
+    int dst_h = height_;
+    int dst_hs = width_;
+    int dst_vs = height_;
+
+    int draw_fd = frame->dma_fd;
+    DmaBuf *out = nullptr;
 
     if (!use_inplace_) {
         out = pool_.acquire();
         if (!out) return nullptr;
-        own = true;
+        draw_fd = out->fd;
+        dst_w = out->width;
+        dst_h = out->height;
+        dst_hs = out->hor_stride;
+        dst_vs = out->ver_stride;
+
+        rga_buffer_t src_b = wrapbuffer_fd(frame->dma_fd, src_w, src_h, RK_FORMAT_YCbCr_420_SP, frame->hor_stride, frame->ver_stride);
+        rga_buffer_t dst_b = wrapbuffer_fd(out->fd, dst_w, dst_h, RK_FORMAT_YCbCr_420_SP, dst_hs, dst_vs);
         
-        rga_buffer_t src_b = wrapbuffer_fd(frame->dma_fd, frame->width, frame->height, 
-                                          RK_FORMAT_YCbCr_420_SP, frame->hor_stride, frame->ver_stride);
-        rga_buffer_t dst_b = wrapbuffer_fd(out->fd, out->width, out->height, 
-                                          RK_FORMAT_YCbCr_420_SP, out->hor_stride, out->ver_stride);
-        imcopy(src_b, dst_b);
-        vptr = out->virt_addr;
+        RgaLock::Guard rga_guard;
+        improcess(src_b, dst_b, {}, {}, {}, {}, IM_SYNC);
+    } else {
+        dst_w = src_w;
+        dst_h = src_h;
+        dst_hs = frame->hor_stride;
+        dst_vs = frame->ver_stride;
     }
 
-    if (!vptr) return own ? out : nullptr;
+    const float sx = (float)dst_w / src_w;
+    const float sy = (float)dst_h / src_h;
 
-    auto *y_plane = static_cast<uint8_t *>(vptr);
-    const int hs  = own ? out->hor_stride : frame->hor_stride;
-    const int vs  = own ? out->ver_stride : frame->ver_stride;
-    const int w   = own ? out->width : frame->width;
-    const int h   = own ? out->height : frame->height;
+    // 限制绘制框的数量以保证性能（取前 100 个）
+    size_t draw_count = std::min(boxes.size(), (size_t)100);
 
-    for (const auto &b : boxes) {
-        YUVColor c = rgb_to_yuv(class_color(b.class_id));
-        int x1 = static_cast<int>(b.x1);
-        int y1 = static_cast<int>(b.y1);
-        int x2 = static_cast<int>(b.x2);
-        int y2 = static_cast<int>(b.y2);
+    const size_t fs = static_cast<size_t>(dst_hs * dst_vs * 3 / 2);
+    void *vaddr = mmap(nullptr, fs, PROT_READ | PROT_WRITE, MAP_SHARED, draw_fd, 0);
+    if (vaddr != MAP_FAILED) {
+        auto *y_plane = static_cast<uint8_t *>(vaddr);
 
-        draw_thick_line_nv12(y_plane, hs, vs, w, h, x1, y1, x2, y1, 1, c.y, c.cb, c.cr);
-        draw_thick_line_nv12(y_plane, hs, vs, w, h, x2, y1, x2, y2, 1, c.y, c.cb, c.cr);
-        draw_thick_line_nv12(y_plane, hs, vs, w, h, x2, y2, x1, y2, 1, c.y, c.cb, c.cr);
-        draw_thick_line_nv12(y_plane, hs, vs, w, h, x1, y2, x1, y1, 1, c.y, c.cb, c.cr);
+        for (size_t i = 0; i < draw_count; ++i) {
+            const auto &b = boxes[i];
+            YUVColor c = rgb_to_yuv(class_color(b.class_id));
+            
+            int x1 = static_cast<int>(b.x1 * sx);
+            int y1 = static_cast<int>(b.y1 * sy);
+            int x2 = static_cast<int>(b.x2 * sx);
+            int y2 = static_cast<int>(b.y2 * sy);
 
-        // 绘制标签
-        if (b.class_id >= 0) {
-            char l_buf[32];
-            snprintf(l_buf, sizeof(l_buf), "C:%d %.2f", b.class_id, b.score);
-            int tx = std::max(0, x1);
-            int ty = std::max(0, y1 - kFontH - 2);
-            draw_text_mapped(y_plane, hs, h, tx, ty, l_buf, 235, 16);
+            // 越界保护
+            x1 = std::max(0, std::min(x1, dst_w - 1));
+            y1 = std::max(0, std::min(y1, dst_h - 1));
+            x2 = std::max(0, std::min(x2, dst_w - 1));
+            y2 = std::max(0, std::min(y2, dst_h - 1));
+
+            draw_thick_line_nv12(y_plane, dst_hs, dst_vs, dst_w, dst_h, x1, y1, x2, y1, 1, c.y, c.cb, c.cr);
+            draw_thick_line_nv12(y_plane, dst_hs, dst_vs, dst_w, dst_h, x2, y1, x2, y2, 1, c.y, c.cb, c.cr);
+            draw_thick_line_nv12(y_plane, dst_hs, dst_vs, dst_w, dst_h, x2, y2, x1, y2, 1, c.y, c.cb, c.cr);
+            draw_thick_line_nv12(y_plane, dst_hs, dst_vs, dst_w, dst_h, x1, y2, x1, y1, 1, c.y, c.cb, c.cr);
+
+            // 绘制标签
+            if (b.class_id >= 0) {
+                char l_buf[32];
+                snprintf(l_buf, sizeof(l_buf), "C:%d %.2f", b.class_id, b.score);
+                int tx = std::max(0, x1);
+                int ty = std::max(0, y1 - kFontH - 2);
+                draw_text_mapped(y_plane, dst_hs, dst_h, tx, ty, l_buf, 235, 16);
+            }
         }
+        munmap(vaddr, fs);
     }
 
-    return own ? out : nullptr;
+    return out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -328,7 +356,9 @@ DmaBuf *RgaOsd::draw_tracked(const DecodedFramePtr &frame,
                                           RK_FORMAT_YCbCr_420_SP, frame->hor_stride, frame->ver_stride);
         rga_buffer_t dst_b = wrapbuffer_fd(out->fd, out->width, out->height, 
                                           RK_FORMAT_YCbCr_420_SP, out->hor_stride, out->ver_stride);
-        imcopy(src_b, dst_b);
+        
+        RgaLock::Guard rga_guard;
+        improcess(src_b, dst_b, {}, {}, {}, {}, IM_SYNC);
         vptr = out->virt_addr;
     }
 

@@ -72,6 +72,11 @@ std::vector<DetectBox> YoloPostprocess::nms(std::vector<DetectBox> &candidates,
       candidates.begin(), candidates.end(),
       [](const DetectBox &a, const DetectBox &b) { return a.score > b.score; });
 
+  // 性能与稳定性防火墙：限制参与 NMS 的候选框数量（取置信度最高的 top-K）
+  if (candidates.size() > 1024) {
+    candidates.resize(1024);
+  }
+
   std::vector<bool> suppressed(candidates.size(), false);
   std::vector<DetectBox> results;
 
@@ -316,10 +321,29 @@ YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
 
         float score = 1.0f / (1.0f + std::exp(-deqnt(max_cls_i8, cls_zp, cls_scale)));
         
-        float l = deqnt(reg_data[0 * num_grid + g], reg_zp, reg_scale);
-        float t = deqnt(reg_data[1 * num_grid + g], reg_zp, reg_scale);
-        float r = deqnt(reg_data[2 * num_grid + g], reg_zp, reg_scale);
-        float b = deqnt(reg_data[3 * num_grid + g], reg_zp, reg_scale);
+        float l, t, r, b;
+        int reg_channels = attrs[h * 2].dims[1];
+        if (reg_channels == 64) {
+          // DFL 模式：取每组 16 个 bin 的最大值索引作为简单估算（优化性能）
+          // 真正的 DFL 应该做 softmax + sum_{i=0}^{15} i*P(i)
+          auto dfl_dec = [&](const int8_t *d, int reg_zp, float reg_scale) {
+            float max_v = -1e9; int max_idx = 0;
+            for (int i = 0; i < 16; ++i) {
+                float v = deqnt(d[i * num_grid + g], reg_zp, reg_scale);
+                if (v > max_v) { max_v = v; max_idx = i; }
+            }
+            return (float)max_idx;
+          };
+          l = dfl_dec(reg_data + 0 * 16 * num_grid, reg_zp, reg_scale);
+          t = dfl_dec(reg_data + 1 * 16 * num_grid, reg_zp, reg_scale);
+          r = dfl_dec(reg_data + 2 * 16 * num_grid, reg_zp, reg_scale);
+          b = dfl_dec(reg_data + 3 * 16 * num_grid, reg_zp, reg_scale);
+        } else {
+          l = deqnt(reg_data[0 * num_grid + g], reg_zp, reg_scale);
+          t = deqnt(reg_data[1 * num_grid + g], reg_zp, reg_scale);
+          r = deqnt(reg_data[2 * num_grid + g], reg_zp, reg_scale);
+          b = deqnt(reg_data[3 * num_grid + g], reg_zp, reg_scale);
+        }
 
         float cx = (static_cast<float>(g % grid_w) + 0.5f) * static_cast<float>(stride);
         float cy = (static_cast<float>(g / grid_w) + 0.5f) * static_cast<float>(stride);
@@ -349,10 +373,26 @@ YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
         float score = 1.0f / (1.0f + std::exp(-best_score_raw));
         if (score < conf_thresh) continue;
 
-        float l = reg_data[0 * num_grid + g];
-        float t = reg_data[1 * num_grid + g];
-        float r = reg_data[2 * num_grid + g];
-        float b = reg_data[3 * num_grid + g];
+        float l, t, r, b;
+        int reg_channels = attrs[h * 2].dims[1];
+        if (reg_channels == 64) {
+          auto dfl_dec = [&](const float *d) {
+            float max_v = -1e9; int max_idx = 0;
+            for (int i = 0; i < 16; ++i) {
+                if (d[i * num_grid + g] > max_v) { max_v = d[i * num_grid + g]; max_idx = i; }
+            }
+            return (float)max_idx;
+          };
+          l = dfl_dec(reg_data + 0 * 16 * num_grid);
+          t = dfl_dec(reg_data + 1 * 16 * num_grid);
+          r = dfl_dec(reg_data + 2 * 16 * num_grid);
+          b = dfl_dec(reg_data + 3 * 16 * num_grid);
+        } else {
+          l = reg_data[0 * num_grid + g];
+          t = reg_data[1 * num_grid + g];
+          r = reg_data[2 * num_grid + g];
+          b = reg_data[3 * num_grid + g];
+        }
 
         float cx = (static_cast<float>(g % grid_w) + 0.5f) * static_cast<float>(stride);
         float cy = (static_cast<float>(g / grid_w) + 0.5f) * static_cast<float>(stride);
