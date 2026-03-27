@@ -1,5 +1,6 @@
 #include "RgaOsd.h"
 #include "common/Logger.h"
+#include "RgaLock.h"
 #include <rga/rga.h>
 #include <rga/im2d.h>
 #include <rga/RgaUtils.h>
@@ -7,9 +8,6 @@
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
-
-#include <mutex>
-static std::mutex g_rga_mu; // 全局 RGA 提交锁，防止多核/多线程并发映射 FD 时触发驱动 Bug
 
 static constexpr const char *TAG = "RgaOsd";
 
@@ -401,7 +399,7 @@ DmaBuf *RgaOsd::draw_combined(const DecodedFramePtr &frame,
         rga_buffer_t src_b = wrapbuffer_fd(frame->dma_fd, src_w, src_h, RK_FORMAT_YCbCr_420_SP, frame->hor_stride, frame->ver_stride);
         rga_buffer_t dst_b = wrapbuffer_fd(out->fd, dst_w, dst_h, RK_FORMAT_YCbCr_420_SP, dst_hs, dst_vs);
         
-        std::lock_guard<std::mutex> lg(g_rga_mu);
+        RgaLock::Guard rga_guard;
         improcess(src_b, dst_b, {}, {}, {}, {}, IM_SYNC);
     } else {
         dst_w = src_w;

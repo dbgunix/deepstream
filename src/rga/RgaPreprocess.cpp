@@ -1,7 +1,9 @@
 #include "RgaPreprocess.h"
 #include "../common/Logger.h"
 #include "../common/AlignUtils.h"
+#include "RgaLock.h"
 #include <cstring>
+#include <unistd.h>
 
 #include <rga/rga.h>
 #include <rga/im2d.h>
@@ -88,15 +90,30 @@ DmaBuf *RgaPreprocess::process(const DecodedFramePtr &frame,
     }
 
     // ── Step 2：缩放 + 颜色空间转换（NV12→RGB888），写入 Letterbox 内容区
+    // 全局 mutex 串行化所有 RGA 调用，彻底规避 RGA3 驱动并发 fence 异常。
+    // 失败时最多重试 3 次（每次间隔 2ms），应对偶发的驱动状态抖动。
     im_rect src_rect = {0, 0, frame->width, frame->height};
     im_rect dst_rect = {lb.pad_x, lb.pad_y, lb.scaled_w, lb.scaled_h};
 
-    IM_STATUS status = improcess(src, dst, {}, src_rect, dst_rect, {}, IM_SYNC);
+    IM_STATUS status = IM_STATUS_FAILED;
+    for (int retry = 0; retry < 3; ++retry) {
+        {
+            RgaLock::Guard rga_guard;
+            status = improcess(src, dst, {}, src_rect, dst_rect, {}, IM_SYNC);
+        }
+        if (status == IM_STATUS_SUCCESS) break;
+        if (retry < 2) {
+            LOG_WARN(TAG, "improcess NV12->RGB888 failed (attempt %d/3): %s, retrying...",
+                     retry + 1, imStrError(status));
+            usleep(2000); // 等 2ms 让驱动 fence 状态恢复
+        }
+    }
     if (status != IM_STATUS_SUCCESS) {
-        LOG_WARN(TAG, "improcess NV12->RGB888 failed: %s", imStrError(status));
+        LOG_WARN(TAG, "improcess NV12->RGB888 failed after 3 attempts: %s", imStrError(status));
         pool_.release(out);
         return nullptr;
     }
+
 
     return out;
 }
