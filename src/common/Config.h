@@ -25,7 +25,7 @@ struct Config {
   // MERGE 模式：rtmp://host:port/<output_app>/<output_stream>
   // INDEPENDENT 模式：rtmp://host:port/<output_app>/<output_stream>_ch0/ch1/...
   std::string output_app = "live";
-  std::string output_stream = "yolo_stream";
+  std::string output_stream = "deepstream";
   OutputMode output_mode = OutputMode::INDEPENDENT;
 
   // ── 视频参数 ──────────────────────────────────────────────────────────────
@@ -42,7 +42,7 @@ struct Config {
   int grid_cols = 2; // 每行最多几路
 
   // ── YOLO 模型 ─────────────────────────────────────────────────────────────
-  std::string model_path = "./models/yolov8s.int.rknn";
+  std::string model_path = "./models/yolov5s.rknn";
   int model_input_w = 640;
   int model_input_h = 640;
   // 要发挥 ByteTrack 的抗遮挡威力，YOLO必须输出低分框给它，所以这里降低
@@ -89,7 +89,7 @@ struct Config {
 
   // 需要统计流量的类别 ID（逗号分隔，空=统计所有检测类别）
   // 示例：--count-classes 0,2,7  (person=0, car=2, truck=7 in COCO)
-  std::vector<int> count_classes;
+  std::vector<int> count_classes = {0};
 
   // 每通道虚拟计数线，格式："x1,y1,x2,y2[;x1,y1,x2,y2...]"（归一化 0-1 坐标）
   // 通过 --count-line-ch0 / --count-line-ch1 ... 指定

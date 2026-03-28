@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
+#include <map>
 
 static constexpr const char *TAG = "RgaOsd";
 
@@ -327,6 +328,23 @@ DmaBuf *RgaOsd::draw(const DecodedFramePtr &frame,
                 draw_text_mapped(y_plane, dst_hs, dst_h, tx, ty, l_buf, 235, 16);
             }
         }
+
+        // D. 统计各类物体数量并叠加显示在左上角
+        std::map<std::string, int> counts;
+        for (const auto &b : boxes) {
+            if (!b.label.empty()) counts[b.label]++;
+            else counts["unknown"]++;
+        }
+
+        int ty_summary = 20;
+        int summary_scale = 3;
+        for (auto const& [cls, count] : counts) {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "%s: %d", cls.c_str(), count);
+            draw_text_mapped(y_plane, dst_hs, dst_h, 20, ty_summary, buf, 235, 16, summary_scale);
+            ty_summary += (kFontH + 4) * summary_scale;
+        }
+
         munmap(vaddr, fs);
     }
 
