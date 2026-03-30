@@ -93,6 +93,26 @@ if ! pkg-config --exists openssl 2>/dev/null; then
     warn "请运行: sudo apt install libssl-dev"
 fi
 
+# 检查 Rockchip 硬件驱动节点 (仅作为警告，因为用户可能是在 x86 下做交叉编译)
+info "正在探测底层硬件驱动节点（若当前为异构交叉编译环境，请忽略以下警告）..."
+for dev_node in "/dev/rga" "/dev/mpp_service"; do
+    if [[ ! -e "$dev_node" ]]; then
+        warn "未检测到硬件节点 $dev_node ！如果本机是最终运行环境，程序启动时会由于找不到硬件支持而崩溃。"
+    else
+        [[ -w "$dev_node" ]] || warn "当前用户没有读写 $dev_node 的权限！若以此用户运行主程序，可能会触发 Permission denied 报错。"
+    fi
+done
+
+if [[ ! -e "/dev/rknpu" ]] && [[ ! -e "/dev/galcore" ]]; then
+    if ! sudo -n ls "/sys/kernel/debug/rknpu/version" &>/dev/null && ! ls "/sys/kernel/debug/rknpu" &>/dev/null 2>&1; then
+        warn "未检测到 NPU 设备节点(rknpu/galcore) 及初始化日志，神经计算驱动可能未加载或因型号不匹配而不可用。"
+    fi
+fi
+
+if [[ ! -d "/dev/dma_heap" ]] && [[ ! -e "/dev/ion" ]]; then
+    warn "未检测到 dma_heap 或 ion 内存分配器节点，MPP 与 RGA 间的高效数据流转池可能无法初始化。"
+fi
+
 mkdir -p "${SRC_DIR}" "${INSTALL_DIR}/include" "${INSTALL_DIR}/lib"
 
 info "源码目录: ${SRC_DIR}"
