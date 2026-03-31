@@ -5,6 +5,8 @@
 #include <rga/im2d.h>
 #include <rga/RgaUtils.h>
 #include <sys/mman.h>
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
@@ -229,6 +231,10 @@ void RgaOsd::draw_text_nv12(int dma_fd, int frame_size,
                        PROT_READ | PROT_WRITE, MAP_SHARED, dma_fd, 0);
     if (vaddr == MAP_FAILED) return;
 
+    struct dma_buf_sync sync = {0};
+    sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW;
+    ioctl(dma_fd, DMA_BUF_IOCTL_SYNC, &sync);
+
     auto *y_plane = static_cast<uint8_t *>(vaddr);
     int cx = x;
     for (const char *p = text; *p; p++) {
@@ -236,6 +242,9 @@ void RgaOsd::draw_text_nv12(int dma_fd, int frame_size,
         draw_char_nv12(y_plane, hor_stride, height_, cx, y, *p, fg_y, bg_y, scale);
         cx += kFontW * scale;
     }
+
+    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
+    ioctl(dma_fd, DMA_BUF_IOCTL_SYNC, &sync);
 
     munmap(vaddr, static_cast<size_t>(frame_size));
 }
@@ -297,6 +306,10 @@ DmaBuf *RgaOsd::draw(const DecodedFramePtr &frame,
     const size_t fs = static_cast<size_t>(dst_hs * dst_vs * 3 / 2);
     void *vaddr = mmap(nullptr, fs, PROT_READ | PROT_WRITE, MAP_SHARED, draw_fd, 0);
     if (vaddr != MAP_FAILED) {
+        struct dma_buf_sync sync = {0};
+        sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW;
+        ioctl(draw_fd, DMA_BUF_IOCTL_SYNC, &sync);
+
         auto *y_plane = static_cast<uint8_t *>(vaddr);
 
         for (size_t i = 0; i < draw_count; ++i) {
@@ -345,6 +358,9 @@ DmaBuf *RgaOsd::draw(const DecodedFramePtr &frame,
             ty_summary += (kFontH + 4) * summary_scale;
         }
 
+        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
+        ioctl(draw_fd, DMA_BUF_IOCTL_SYNC, &sync);
+
         munmap(vaddr, fs);
     }
 
@@ -388,6 +404,11 @@ DmaBuf *RgaOsd::draw_tracked(const DecodedFramePtr &frame,
     const int w   = own ? out->width : frame->width;
     const int h   = own ? out->height : frame->height;
 
+    int draw_fd = own ? out->fd : frame->dma_fd;
+    struct dma_buf_sync sync = {0};
+    sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW;
+    ioctl(draw_fd, DMA_BUF_IOCTL_SYNC, &sync);
+
     // 1. 绘制追踪框
     for (const auto &t : tracks) {
         YUVColor c = rgb_to_yuv(class_color(t.label));
@@ -415,6 +436,9 @@ DmaBuf *RgaOsd::draw_tracked(const DecodedFramePtr &frame,
     if (!overlay.empty()) {
         draw_text_mapped(y_plane, hs, h, 8, 8, overlay.c_str(), 235, 16);
     }
+
+    sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
+    ioctl(draw_fd, DMA_BUF_IOCTL_SYNC, &sync);
 
     return own ? out : nullptr;
 }
@@ -469,6 +493,10 @@ DmaBuf *RgaOsd::draw_combined(const DecodedFramePtr &frame,
     const size_t fs = static_cast<size_t>(dst_hs * dst_vs * 3 / 2);
     void *vaddr = mmap(nullptr, fs, PROT_READ | PROT_WRITE, MAP_SHARED, draw_fd, 0);
     if (vaddr != MAP_FAILED) {
+        struct dma_buf_sync sync = {0};
+        sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW;
+        ioctl(draw_fd, DMA_BUF_IOCTL_SYNC, &sync);
+
         auto *y_plane = static_cast<uint8_t *>(vaddr);
 
         // A. 绘制检测框（CPU 绘制，比硬件更稳定）
@@ -541,6 +569,9 @@ DmaBuf *RgaOsd::draw_combined(const DecodedFramePtr &frame,
             draw_text_mapped(y_plane, dst_hs, dst_h, tx, ty, buf, 235, 16, text_scale);
             ty += (kFontH + 4) * text_scale;
         }
+
+        sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
+        ioctl(draw_fd, DMA_BUF_IOCTL_SYNC, &sync);
 
         munmap(vaddr, fs);
     }
