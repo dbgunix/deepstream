@@ -268,7 +268,7 @@ if should_build zlmk && need_build "libmk_api.so"; then
           -DENABLE_FFMPEG=OFF \
           -DENABLE_TESTS=OFF \
           -DENABLE_PLAYER=OFF \
-          -DENABLE_SERVER=OFF \
+          -DENABLE_SERVER=ON \
           -DENABLE_API=ON \
           -DCMAKE_BUILD_TYPE=Release \
           -DCMAKE_INSTALL_PREFIX="${INSTALL_DIR}"

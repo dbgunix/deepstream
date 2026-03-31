@@ -2,10 +2,12 @@
 #include "../common/Logger.h"
 #include "../common/Types.h"
 
-#include <mk_mediakit.h>
-#include <thread>
 #include <chrono>
+#include <mk_mediakit.h>
+#include <unistd.h>
+#include <iostream>
 #include <sstream>
+#include <thread>
 
 static constexpr const char *TAG = "OutputManager";
 
@@ -13,205 +15,246 @@ static constexpr const char *TAG = "OutputManager";
 // 解析计数线字符串 "x1,y1,x2,y2[;x1,y1,x2,y2...]"
 // ─────────────────────────────────────────────────────────────────────────────
 static std::vector<FlowCounter::Line> parse_count_lines(const std::string &s) {
-    std::vector<FlowCounter::Line> result;
-    if (s.empty()) return result;
-    // 按 ';' 分割多条线
-    std::istringstream ss(s);
-    std::string token;
-    int idx = 0;
-    while (std::getline(ss, token, ';')) {
-        float x1, y1, x2, y2;
-        if (sscanf(token.c_str(), "%f,%f,%f,%f", &x1, &y1, &x2, &y2) == 4) {
-            FlowCounter::Line l;
-            l.x1 = x1; l.y1 = y1; l.x2 = x2; l.y2 = y2;
-            l.name = "L" + std::to_string(idx++);
-            result.push_back(l);
-        }
-    }
+  std::vector<FlowCounter::Line> result;
+  if (s.empty())
     return result;
+  // 按 ';' 分割多条线
+  std::istringstream ss(s);
+  std::string token;
+  int idx = 0;
+  while (std::getline(ss, token, ';')) {
+    float x1, y1, x2, y2;
+    if (sscanf(token.c_str(), "%f,%f,%f,%f", &x1, &y1, &x2, &y2) == 4) {
+      FlowCounter::Line l;
+      l.x1 = x1;
+      l.y1 = y1;
+      l.x2 = x2;
+      l.y2 = y2;
+      l.name = "L" + std::to_string(idx++);
+      result.push_back(l);
+    }
+  }
+  return result;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 将 ByteTrack STrack 转为 TrackedObject（过滤需要的类别）
 // ─────────────────────────────────────────────────────────────────────────────
-static std::vector<TrackedObject> stracks_to_objs(
-    const std::vector<STrack> &tracks,
-    const std::vector<int> &filter_classes)
-{
-    std::vector<TrackedObject> objs;
-    objs.reserve(tracks.size());
-    for (const auto &t : tracks) {
-        if (!filter_classes.empty()) {
-            bool found = false;
-            for (int c : filter_classes) { if (t.label == c) { found = true; break; } }
-            if (!found) continue;
+static std::vector<TrackedObject>
+stracks_to_objs(const std::vector<STrack> &tracks,
+                const std::vector<int> &filter_classes) {
+  std::vector<TrackedObject> objs;
+  objs.reserve(tracks.size());
+  for (const auto &t : tracks) {
+    if (!filter_classes.empty()) {
+      bool found = false;
+      for (int c : filter_classes) {
+        if (t.label == c) {
+          found = true;
+          break;
         }
-        TrackedObject o;
-        o.track_id     = t.track_id;
-        o.label        = t.label;
-        o.x1           = t.tlbr[0];
-        o.y1           = t.tlbr[1];
-        o.x2           = t.tlbr[2];
-        o.y2           = t.tlbr[3];
-        o.score        = t.score;
-        o.tracklet_len = t.tracklet_len;
-        
-        // 提取 y 轴的卡尔曼滤波速度分量，大于某个正数值说明正在向下走（IN/靠近相机）
-        // 适当给一个 0.2f 的死区过滤噪声
-        float vy = t.kf_state.mean[5];
-        if (vy > 0.2f) o.direction = 1;       // IN (红色)
-        else if (vy < -0.2f) o.direction = -1; // OUT (绿色)
-        else o.direction = 0;                 // 停滞或轻微抖动
-        
-        objs.push_back(o);
+      }
+      if (!found)
+        continue;
     }
-    LOG_DEBUG("OutputManager", "stracks_to_objs: input %zu tracks -> output %zu objects", tracks.size(), objs.size());
-    return objs;
+    TrackedObject o;
+    o.track_id = t.track_id;
+    o.label = t.label;
+    o.x1 = t.tlbr[0];
+    o.y1 = t.tlbr[1];
+    o.x2 = t.tlbr[2];
+    o.y2 = t.tlbr[3];
+    o.score = t.score;
+    o.tracklet_len = t.tracklet_len;
+
+    // 提取 y
+    // 轴的卡尔曼滤波速度分量，大于某个正数值说明正在向下走（IN/靠近相机）
+    // 适当给一个 0.2f 的死区过滤噪声
+    float vy = t.kf_state.mean[5];
+    if (vy > 0.2f)
+      o.direction = 1; // IN (红色)
+    else if (vy < -0.2f)
+      o.direction = -1; // OUT (绿色)
+    else
+      o.direction = 0; // 停滞或轻微抖动
+
+    objs.push_back(o);
+  }
+  LOG_DEBUG("OutputManager",
+            "stracks_to_objs: input %zu tracks -> output %zu objects",
+            tracks.size(), objs.size());
+  return objs;
 }
 
 OutputManager::OutputManager() = default;
 
-OutputManager::~OutputManager() {
-    stop();
-}
+OutputManager::~OutputManager() { stop(); }
 
-bool OutputManager::init(const Config &cfg,
-                          int num_channels,
-                          std::shared_ptr<LatestResultCache> result_cache) {
-    cfg_          = cfg;
-    mode_         = cfg.output_mode;
-    num_channels_ = num_channels;
-    result_cache_ = std::move(result_cache);
+bool OutputManager::init(const Config &cfg, int num_channels,
+                         std::shared_ptr<LatestResultCache> result_cache) {
+  cfg_ = cfg;
+  mode_ = cfg.output_mode;
+  num_channels_ = num_channels;
+  result_cache_ = std::move(result_cache);
 
-    // ZLMediaKit 环境初始化（只需一次）
-    mk_config zlm_cfg{};
-    zlm_cfg.ini_is_path = 1;
-    zlm_cfg.ini         = cfg.zlm_ini_path.c_str();
-    zlm_cfg.log_level   = cfg.log_level;
-    mk_env_init(&zlm_cfg);
+  // ZLMediaKit 环境初始化（只需一次）
+  mk_config zlm_cfg{};
+  zlm_cfg.ini_is_path = 1;
+  zlm_cfg.ini = cfg.zlm_ini_path.c_str();
+  zlm_cfg.log_level = cfg.log_level;
+  mk_env_init(&zlm_cfg);
+
+    // 动态获取当前绝对路径，兼顾“跨机器部署”和“定位准确性”
+    char cwd[1024];
+    std::string root_path = "./www";
+    if (getcwd(cwd, sizeof(cwd)) != nullptr) {
+        root_path = std::string(cwd) + "/www";
+        LOG_INFO(TAG, "Detected absolute path for web root: %s", root_path.c_str());
+    }
+    
+    // 检查目录是否存在
+    if (access(root_path.c_str(), F_OK) != 0) {
+        LOG_WARN(TAG, "Static web directory '%s' not found! Web UI may return 404.", root_path.c_str());
+    }
+    
+    mk_set_option("http.rootPath", root_path.c_str());
+    mk_set_option("http.default_page", "index.html");
+    mk_set_option("http.allow_cross_domains", "1");
+    mk_set_option("http.charSet", "utf-8");
+
+    LOG_INFO(TAG, "ZLMediaKit HTTP server started at port %d", cfg.zlm_http_port);
     
     uint16_t http_port = mk_http_server_start(static_cast<uint16_t>(cfg.zlm_http_port), 0);
-    uint16_t rtmp_port = mk_rtmp_server_start(static_cast<uint16_t>(cfg.zlm_rtmp_port), 0);
-    uint16_t rtsp_port = mk_rtsp_server_start(static_cast<uint16_t>(cfg.zlm_rtsp_port), 0);
+  uint16_t rtmp_port =
+      mk_rtmp_server_start(static_cast<uint16_t>(cfg.zlm_rtmp_port), 0);
+  uint16_t rtsp_port =
+      mk_rtsp_server_start(static_cast<uint16_t>(cfg.zlm_rtsp_port), 0);
 
-    if (http_port == 0) LOG_WARN(TAG, "Failed to start HTTP server on port %d", cfg.zlm_http_port);
-    if (rtmp_port == 0) LOG_WARN(TAG, "Failed to start RTMP server on port %d", cfg.zlm_rtmp_port);
-    if (rtsp_port == 0) LOG_WARN(TAG, "Failed to start RTSP server on port %d", cfg.zlm_rtsp_port);
+  if (http_port == 0)
+    LOG_WARN(TAG, "Failed to start HTTP server on port %d", cfg.zlm_http_port);
+  if (rtmp_port == 0)
+    LOG_WARN(TAG, "Failed to start RTMP server on port %d", cfg.zlm_rtmp_port);
+  if (rtsp_port == 0)
+    LOG_WARN(TAG, "Failed to start RTSP server on port %d", cfg.zlm_rtsp_port);
 
-    LOG_INFO(TAG, "ZLMediaKit servers started: RTMP=%d RTSP=%d HTTP=%d",
-             rtmp_port, rtsp_port, http_port);
+  LOG_INFO(TAG, "ZLMediaKit servers started: RTMP=%d RTSP=%d HTTP=%d",
+           rtmp_port, rtsp_port, http_port);
 
-    if (mode_ == OutputMode::MERGE) {
-        // MERGE 模式：为每路输入通道分配独立的 E2E 延迟追踪器
-        merge_ch_e2e_.clear();
-        for (int i = 0; i < num_channels; ++i) {
-            merge_ch_e2e_.push_back(std::make_unique<LatencyTracker>());
-        }
-
-        // ── MERGE 模式初始化 ─────────────────────────────────────────────
-        if (!composer_.init(cfg, num_channels)) {
-            LOG_ERROR(TAG, "FrameCompositor init failed");
-            return false;
-        }
-        if (!merge_encoder_.init(cfg)) {
-            LOG_ERROR(TAG, "MppEncoder(merge) init failed");
-            return false;
-        }
-        if (!merge_pusher_.start(cfg)) {
-            LOG_ERROR(TAG, "ZlmPusher(merge) start failed");
-            return false;
-        }
-        LOG_INFO(TAG, "OutputManager MERGE mode: %d channels → 1 stream", num_channels);
-    } else {
-        // ── INDEPENDENT 模式初始化 ───────────────────────────────────────
-        channels_.reserve(num_channels);
-        for (int i = 0; i < num_channels; ++i) {
-            auto ch = std::make_unique<ChannelOutput>(
-                          static_cast<size_t>(cfg.encode_queue_size));
-
-            // OSD：为了避免产生拖影（直接修改解码参考帧会导致画面污染），
-            // 建议始终使用 non-inplace 模式（在拷贝出的新 buffer 上绘制）
-            bool use_inplace = false; 
-            if (!ch->osd.init(cfg.output_width, cfg.output_height, use_inplace)) {
-                LOG_ERROR(TAG, "ch%d OSD init failed", i);
-                return false;
-            }
-            if (!ch->encoder.init(cfg)) {
-                LOG_ERROR(TAG, "ch%d encoder init failed", i);
-                return false;
-            }
-
-            // 每路流名：<output_stream>_ch0 / _ch1 / ...
-            std::string stream_name = cfg.output_stream + "_ch" + std::to_string(i);
-            if (!ch->pusher.start(cfg, stream_name)) {
-                LOG_ERROR(TAG, "ch%d pusher start failed", i);
-                return false;
-            }
-
-            // ── ByteTracker 初始化（按需）────────────────────────────────────
-            if (cfg.enable_tracking) {
-                ch->tracker = std::make_unique<ByteTracker>(
-                    cfg.fps, cfg.track_buffer,
-                    cfg.track_thresh, cfg.track_high_thresh, cfg.track_match_thresh);
-                LOG_INFO(TAG, "ch%d ByteTracker enabled (fps=%d buf=%d)",
-                         i, cfg.fps, cfg.track_buffer);
-
-                // ── FlowCounter 初始化（如有计数线，或全局计数）──────────────────
-                ch->counter = std::make_unique<FlowCounter>();
-                if (i < static_cast<int>(cfg.count_lines.size()) &&
-                    !cfg.count_lines[i].empty()) {
-                    auto lines  = parse_count_lines(cfg.count_lines[i]);
-                    for (auto &l : lines) ch->counter->add_line(l);
-                    LOG_INFO(TAG, "ch%d FlowCounter: %d line(s)",
-                             i, static_cast<int>(lines.size()));
-                } else {
-                    LOG_INFO(TAG, "ch%d FlowCounter: global mode", i);
-                }
-                ch->counter->set_frame_size(cfg.output_width, cfg.output_height);
-                ch->counter->set_cooldown(cfg.fps / 2);  // 0.5 秒防抖
-            }
-
-            channels_.push_back(std::move(ch));
-            LOG_INFO(TAG, "ch%d → rtmp://localhost:%d/%s/%s_ch%d",
-                     i, cfg.zlm_rtmp_port,
-                     cfg.output_app.c_str(), cfg.output_stream.c_str(), i);
-        }
-        LOG_INFO(TAG, "OutputManager INDEPENDENT mode: %d streams", num_channels);
+  if (mode_ == OutputMode::MERGE) {
+    // MERGE 模式：为每路输入通道分配独立的 E2E 延迟追踪器
+    merge_ch_e2e_.clear();
+    for (int i = 0; i < num_channels; ++i) {
+      merge_ch_e2e_.push_back(std::make_unique<LatencyTracker>());
     }
 
-    return true;
+    // ── MERGE 模式初始化 ─────────────────────────────────────────────
+    if (!composer_.init(cfg, num_channels)) {
+      LOG_ERROR(TAG, "FrameCompositor init failed");
+      return false;
+    }
+    if (!merge_encoder_.init(cfg)) {
+      LOG_ERROR(TAG, "MppEncoder(merge) init failed");
+      return false;
+    }
+    if (!merge_pusher_.start(cfg)) {
+      LOG_ERROR(TAG, "ZlmPusher(merge) start failed");
+      return false;
+    }
+    LOG_INFO(TAG, "OutputManager MERGE mode: %d channels → 1 stream",
+             num_channels);
+  } else {
+    // ── INDEPENDENT 模式初始化 ───────────────────────────────────────
+    channels_.reserve(num_channels);
+    for (int i = 0; i < num_channels; ++i) {
+      auto ch = std::make_unique<ChannelOutput>(
+          static_cast<size_t>(cfg.encode_queue_size));
+
+      // OSD：为了避免产生拖影（直接修改解码参考帧会导致画面污染），
+      // 建议始终使用 non-inplace 模式（在拷贝出的新 buffer 上绘制）
+      bool use_inplace = false;
+      if (!ch->osd.init(cfg.output_width, cfg.output_height, use_inplace)) {
+        LOG_ERROR(TAG, "ch%d OSD init failed", i);
+        return false;
+      }
+      if (!ch->encoder.init(cfg)) {
+        LOG_ERROR(TAG, "ch%d encoder init failed", i);
+        return false;
+      }
+
+      // 每路流名：<output_stream>_ch0 / _ch1 / ...
+      std::string stream_name = cfg.output_stream + "_ch" + std::to_string(i);
+      if (!ch->pusher.start(cfg, stream_name)) {
+        LOG_ERROR(TAG, "ch%d pusher start failed", i);
+        return false;
+      }
+
+      // ── ByteTracker 初始化（按需）────────────────────────────────────
+      if (cfg.enable_tracking) {
+        ch->tracker = std::make_unique<ByteTracker>(
+            cfg.fps, cfg.track_buffer, cfg.track_thresh, cfg.track_high_thresh,
+            cfg.track_match_thresh);
+        LOG_INFO(TAG, "ch%d ByteTracker enabled (fps=%d buf=%d)", i, cfg.fps,
+                 cfg.track_buffer);
+
+        // ── FlowCounter 初始化（如有计数线，或全局计数）──────────────────
+        ch->counter = std::make_unique<FlowCounter>();
+        if (i < static_cast<int>(cfg.count_lines.size()) &&
+            !cfg.count_lines[i].empty()) {
+          auto lines = parse_count_lines(cfg.count_lines[i]);
+          for (auto &l : lines)
+            ch->counter->add_line(l);
+          LOG_INFO(TAG, "ch%d FlowCounter: %d line(s)", i,
+                   static_cast<int>(lines.size()));
+        } else {
+          LOG_INFO(TAG, "ch%d FlowCounter: global mode", i);
+        }
+        ch->counter->set_frame_size(cfg.output_width, cfg.output_height);
+        ch->counter->set_cooldown(cfg.fps / 2); // 0.5 秒防抖
+      }
+
+      channels_.push_back(std::move(ch));
+      LOG_INFO(TAG, "ch%d → rtmp://localhost:%d/%s/%s_ch%d", i,
+               cfg.zlm_rtmp_port, cfg.output_app.c_str(),
+               cfg.output_stream.c_str(), i);
+    }
+    LOG_INFO(TAG, "OutputManager INDEPENDENT mode: %d streams", num_channels);
+  }
+
+  return true;
 }
 
 void OutputManager::start() {
-    running_.store(true);
+  running_.store(true);
 
-    if (mode_ == OutputMode::MERGE) {
-        merge_thread_ = std::thread(&OutputManager::merge_thread_fn, this);
-    } else {
-        for (int i = 0; i < num_channels_; ++i) {
-            channels_[i]->encode_thread =
-                std::thread(&OutputManager::encode_thread_fn, this, i);
-            LOG_INFO(TAG, "ch%d encode thread started", i);
-        }
+  if (mode_ == OutputMode::MERGE) {
+    merge_thread_ = std::thread(&OutputManager::merge_thread_fn, this);
+  } else {
+    for (int i = 0; i < num_channels_; ++i) {
+      channels_[i]->encode_thread =
+          std::thread(&OutputManager::encode_thread_fn, this, i);
+      LOG_INFO(TAG, "ch%d encode thread started", i);
     }
-    LOG_INFO(TAG, "OutputManager started");
+  }
+  LOG_INFO(TAG, "OutputManager started");
 }
 
 void OutputManager::stop() {
-    running_.store(false);
+  running_.store(false);
 
-    if (mode_ == OutputMode::MERGE) {
-        if (merge_thread_.joinable()) merge_thread_.join();
-        merge_pusher_.stop();
-    } else {
-        for (auto &ch : channels_) {
-            ch->encode_queue.notify_stop();
-            if (ch->encode_thread.joinable()) ch->encode_thread.join();
-            ch->pusher.stop();
-        }
+  if (mode_ == OutputMode::MERGE) {
+    if (merge_thread_.joinable())
+      merge_thread_.join();
+    merge_pusher_.stop();
+  } else {
+    for (auto &ch : channels_) {
+      ch->encode_queue.notify_stop();
+      if (ch->encode_thread.joinable())
+        ch->encode_thread.join();
+      ch->pusher.stop();
     }
-    LOG_INFO(TAG, "OutputManager stopped (total push=%llu)",
-             static_cast<unsigned long long>(push_total_.load()));
+  }
+  LOG_INFO(TAG, "OutputManager stopped (total push=%llu)",
+           static_cast<unsigned long long>(push_total_.load()));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -219,67 +262,83 @@ void OutputManager::stop() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void OutputManager::on_infer_result(InferResultPtr result) {
-    if (!result) return;
+  if (!result)
+    return;
 
-    // ── 类别过滤（统一入口过滤，兼容 tracking/draw/merge）──────────────────
-    if (!cfg_.count_classes.empty() && !result->detections.empty()) {
-        std::vector<DetectBox> filtered;
-        for (const auto &b : result->detections) {
-            bool found = false;
-            for (int c : cfg_.count_classes) { if (b.class_id == c) { found = true; break; } }
-            if (found) filtered.push_back(b);
+  // ── 类别过滤（统一入口过滤，兼容 tracking/draw/merge）──────────────────
+  if (!cfg_.count_classes.empty() && !result->detections.empty()) {
+    std::vector<DetectBox> filtered;
+    for (const auto &b : result->detections) {
+      bool found = false;
+      for (int c : cfg_.count_classes) {
+        if (b.class_id == c) {
+          found = true;
+          break;
         }
-        result->detections = std::move(filtered);
-        if (result->detections.empty()) result->has_detections = false;
+      }
+      if (found)
+        filtered.push_back(b);
     }
+    result->detections = std::move(filtered);
+    if (result->detections.empty())
+      result->has_detections = false;
+  }
 
-    if (mode_ == OutputMode::MERGE) {
-        if (result_cache_) {
-            result_cache_->update(result->channel_id, result);
-        }
-    } else {
-        int ch_id = result->channel_id;
-        if (ch_id < 0 || ch_id >= num_channels_) return;
-        auto &ch = *channels_[ch_id];
-
-        // ── 序列重排 ─────────────────────────────────────────────────────────
-        {
-            std::lock_guard<std::mutex> lg(ch.reorder_mu);
-            ch.reorder_map[result->seq] = std::move(result);
-
-            // 尝试从 next_seq 开始连续推入队列
-            while (true) {
-                auto it = ch.reorder_map.find(ch.next_seq);
-                if (it == ch.reorder_map.end()) break;
-
-                InferResultPtr ready = std::move(it->second);
-                ch.reorder_map.erase(it);
-                ch.next_seq++;
-
-                // 如果该帧是被推理池丢弃的，不进入编码队列，直接忽略
-                if (ready->is_dropped) continue;
-
-                // 入队编码队列
-                bool ok = ch.encode_queue.push_or_drop(std::move(ready));
-                if (!ok) {
-                    uint64_t tot = ch.stats.dropped_encode.fetch_add(1, std::memory_order_relaxed) + 1;
-                    if (tot % 1000 == 1) {
-                        LOG_DEBUG(TAG, "ch%d frame dropped: encode_queue full (depth=%zu/cap=%zu total_drop=%llu)",
-                                  ch_id, ch.encode_queue.size(), ch.encode_queue.max_size(), 
-                                  (unsigned long long)tot);
-                    }
-                }
-            }
-            
-            // 防火墙：防止重排缓存无限增长（例如发生极其异常的乱序或丢失通知）
-            if (ch.reorder_map.size() > 100) {
-                LOG_WARN(TAG, "ch%d reorder cache too large (%zu), clearing to avoid hang", 
-                         ch_id, ch.reorder_map.size());
-                ch.next_seq = ch.reorder_map.rbegin()->first;
-                ch.reorder_map.clear();
-            }
-        }
+  if (mode_ == OutputMode::MERGE) {
+    if (result_cache_) {
+      result_cache_->update(result->channel_id, result);
     }
+  } else {
+    int ch_id = result->channel_id;
+    if (ch_id < 0 || ch_id >= num_channels_)
+      return;
+    auto &ch = *channels_[ch_id];
+
+    // ── 序列重排 ─────────────────────────────────────────────────────────
+    {
+      std::lock_guard<std::mutex> lg(ch.reorder_mu);
+      ch.reorder_map[result->seq] = std::move(result);
+
+      // 尝试从 next_seq 开始连续推入队列
+      while (true) {
+        auto it = ch.reorder_map.find(ch.next_seq);
+        if (it == ch.reorder_map.end())
+          break;
+
+        InferResultPtr ready = std::move(it->second);
+        ch.reorder_map.erase(it);
+        ch.next_seq++;
+
+        // 如果该帧是被推理池丢弃的，不进入编码队列，直接忽略
+        if (ready->is_dropped)
+          continue;
+
+        // 入队编码队列
+        bool ok = ch.encode_queue.push_or_drop(std::move(ready));
+        if (!ok) {
+          uint64_t tot =
+              ch.stats.dropped_encode.fetch_add(1, std::memory_order_relaxed) +
+              1;
+          if (tot % 1000 == 1) {
+            LOG_DEBUG(TAG,
+                      "ch%d frame dropped: encode_queue full "
+                      "(depth=%zu/cap=%zu total_drop=%llu)",
+                      ch_id, ch.encode_queue.size(), ch.encode_queue.max_size(),
+                      (unsigned long long)tot);
+          }
+        }
+      }
+
+      // 防火墙：防止重排缓存无限增长（例如发生极其异常的乱序或丢失通知）
+      if (ch.reorder_map.size() > 100) {
+        LOG_WARN(TAG,
+                 "ch%d reorder cache too large (%zu), clearing to avoid hang",
+                 ch_id, ch.reorder_map.size());
+        ch.next_seq = ch.reorder_map.rbegin()->first;
+        ch.reorder_map.clear();
+      }
+    }
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -287,62 +346,57 @@ void OutputManager::on_infer_result(InferResultPtr result) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void OutputManager::merge_thread_fn() {
-    LOG_INFO(TAG, "[merge] thread started");
+  LOG_INFO(TAG, "[merge] thread started");
 
-    uint32_t pts = 0;
-    const uint32_t frame_interval_ms = 1000u / static_cast<uint32_t>(cfg_.fps);
+  uint32_t pts = 0;
+  const uint32_t frame_interval_ms = 1000u / static_cast<uint32_t>(cfg_.fps);
 
-    while (running_.load()) {
-        // 收集各路最新 InferResult
-        std::vector<InferResultPtr> latest(num_channels_);
-        for (int i = 0; i < num_channels_; ++i) {
-            latest[i] = result_cache_ ? result_cache_->get(i) : nullptr;
-        }
-
-        // 合成画布（RGA NV12 拼贴）
-        DmaBuf *canvas = composer_.compose(latest);
-        if (canvas) {
-            // MPP 编码（计时）
-            const uint64_t t_enc0 = now_us();
-            EncodedPacketPtr encoded = merge_encoder_.encode(
-                canvas->fd,
-                composer_.canvas_width(),
-                composer_.canvas_height(),
-                composer_.canvas_hor_stride(),
-                composer_.canvas_ver_stride(),
-                pts
-            );
-            merge_encode_latency_.record(now_us() - t_enc0);
-
-            if (encoded) {
-                merge_push_bytes_.fetch_add(encoded->data.size(), std::memory_order_relaxed);
-                merge_pusher_.push(encoded);
-                push_total_.fetch_add(1, std::memory_order_relaxed);
-
-                // 记录每路输入通道的全链路 E2E 延迟
-                // latest[i] 是本次合成时该通道最新的推理结果，其 frame->decode_done_us
-                // 是该帧被 MPP 解码完成的时刻；push 完成时刻减去它即为全链路耗时。
-                const uint64_t t_push_done = now_us();
-                for (int ci = 0; ci < num_channels_; ++ci) {
-                    if (latest[ci] && latest[ci]->frame &&
-                        latest[ci]->frame->decode_done_us > 0 &&
-                        ci < static_cast<int>(merge_ch_e2e_.size())) {
-                        merge_ch_e2e_[ci]->record(
-                            t_push_done - latest[ci]->frame->decode_done_us);
-                    }
-                }
-            }
-            composer_.release(canvas);
-        }
-
-        pts += frame_interval_ms;
-
-        // 控制帧率（简单 sleep，实际应使用帧定时器）
-        std::this_thread::sleep_for(
-            std::chrono::milliseconds(frame_interval_ms));
+  while (running_.load()) {
+    // 收集各路最新 InferResult
+    std::vector<InferResultPtr> latest(num_channels_);
+    for (int i = 0; i < num_channels_; ++i) {
+      latest[i] = result_cache_ ? result_cache_->get(i) : nullptr;
     }
 
-    LOG_INFO(TAG, "[merge] thread stopped");
+    // 合成画布（RGA NV12 拼贴）
+    DmaBuf *canvas = composer_.compose(latest);
+    if (canvas) {
+      // MPP 编码（计时）
+      const uint64_t t_enc0 = now_us();
+      EncodedPacketPtr encoded = merge_encoder_.encode(
+          canvas->fd, composer_.canvas_width(), composer_.canvas_height(),
+          composer_.canvas_hor_stride(), composer_.canvas_ver_stride(), pts);
+      merge_encode_latency_.record(now_us() - t_enc0);
+
+      if (encoded) {
+        merge_push_bytes_.fetch_add(encoded->data.size(),
+                                    std::memory_order_relaxed);
+        merge_pusher_.push(encoded);
+        push_total_.fetch_add(1, std::memory_order_relaxed);
+
+        // 记录每路输入通道的全链路 E2E 延迟
+        // latest[i] 是本次合成时该通道最新的推理结果，其 frame->decode_done_us
+        // 是该帧被 MPP 解码完成的时刻；push 完成时刻减去它即为全链路耗时。
+        const uint64_t t_push_done = now_us();
+        for (int ci = 0; ci < num_channels_; ++ci) {
+          if (latest[ci] && latest[ci]->frame &&
+              latest[ci]->frame->decode_done_us > 0 &&
+              ci < static_cast<int>(merge_ch_e2e_.size())) {
+            merge_ch_e2e_[ci]->record(t_push_done -
+                                      latest[ci]->frame->decode_done_us);
+          }
+        }
+      }
+      composer_.release(canvas);
+    }
+
+    pts += frame_interval_ms;
+
+    // 控制帧率（简单 sleep，实际应使用帧定时器）
+    std::this_thread::sleep_for(std::chrono::milliseconds(frame_interval_ms));
+  }
+
+  LOG_INFO(TAG, "[merge] thread stopped");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -350,177 +404,192 @@ void OutputManager::merge_thread_fn() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 void OutputManager::encode_thread_fn(int channel_id) {
-    LOG_INFO(TAG, "[encode ch%d] thread started", channel_id);
-    auto &ch = *channels_[channel_id];
+  LOG_INFO(TAG, "[encode ch%d] thread started", channel_id);
+  auto &ch = *channels_[channel_id];
 
-    while (running_.load()) {
-        auto result_opt = ch.encode_queue.pop_wait(100 /*ms*/);
-        if (!result_opt) continue;
+  while (running_.load()) {
+    auto result_opt = ch.encode_queue.pop_wait(100 /*ms*/);
+    if (!result_opt)
+      continue;
 
-        InferResultPtr result = std::move(*result_opt);
-        const auto &frame = result->frame;
-        if (!frame || frame->dma_fd < 0) continue;
+    InferResultPtr result = std::move(*result_opt);
+    const auto &frame = result->frame;
+    if (!frame || frame->dma_fd < 0)
+      continue;
 
-        ch.frame_id_seq++;
-        const int fid = ch.frame_id_seq;
+    ch.frame_id_seq++;
+    const int fid = ch.frame_id_seq;
 
-        // ── 跟踪逻辑（仅在推理帧上运行 update，跳帧时 predict_only）────────
-        DmaBuf *osd_buf = nullptr;
-        uint64_t t_trk0 = now_us();
-        if (ch.tracker) {
-            std::vector<STrack> tracks;
-            if (result->has_detections) {
-                // 推理帧：运行完整 ByteTrack update
-                LOG_DEBUG(TAG, "ch%d frame %llu passing %zu detections to ByteTracker", channel_id, (unsigned long long)fid, result->detections.size());
-                tracks = ch.tracker->update(result->detections, fid);
-                LOG_DEBUG(TAG, "ch%d frame %llu ByteTracker returned %zu tracks", channel_id, (unsigned long long)fid, tracks.size());
-            } else {
-                // 跳帧：仅 Kalman 预测维持轨迹平滑
-                ch.tracker->predict_only();
-                // 返回当前激活轨迹（使用预测位置）
-                for (auto *t : ch.tracker->active_tracks()) {
-                    tracks.push_back(*t);
-                }
-            }
+    // ── 跟踪逻辑（仅在推理帧上运行 update，跳帧时 predict_only）────────
+    DmaBuf *osd_buf = nullptr;
+    uint64_t t_trk0 = now_us();
+    if (ch.tracker) {
+      std::vector<STrack> tracks;
+      if (result->has_detections) {
+        // 推理帧：运行完整 ByteTrack update
+        LOG_DEBUG(TAG, "ch%d frame %llu passing %zu detections to ByteTracker",
+                  channel_id, (unsigned long long)fid,
+                  result->detections.size());
+        tracks = ch.tracker->update(result->detections, fid);
+        LOG_DEBUG(TAG, "ch%d frame %llu ByteTracker returned %zu tracks",
+                  channel_id, (unsigned long long)fid, tracks.size());
+      } else {
+        // 跳帧：仅 Kalman 预测维持轨迹平滑
+        ch.tracker->predict_only();
+        // 返回当前激活轨迹（使用预测位置）
+        for (auto *t : ch.tracker->active_tracks()) {
+          tracks.push_back(*t);
+        }
+      }
 
-            // 流量计数更新
-            if (ch.counter) {
-                ch.counter->update(tracks, fid);
-                // 每 cfg_.fps 帧做一次历史 GC（约每秒一次）
-                if (cfg_.fps > 0 && fid % cfg_.fps == 0) ch.counter->gc(fid);
-            }
+      // 流量计数更新
+      if (ch.counter) {
+        ch.counter->update(tracks, fid);
+        // 每 cfg_.fps 帧做一次历史 GC（约每秒一次）
+        if (cfg_.fps > 0 && fid % cfg_.fps == 0)
+          ch.counter->gc(fid);
+      }
 
-            // OSD：组合绘制（跟踪框 + 流量线 + 计数文字）
-            // 如果 ch.counter->line_defs() 为空，内部会自动进入全局模式绘制
-            std::vector<RgaOsd::FlowLineOverlay> overlays;
-            if (ch.counter) {
-                auto ldefs = ch.counter->line_defs();
-                auto lcnts = ch.counter->counts();
-                
-                if (ldefs.empty() && !lcnts.empty()) {
-                    // 全局模式：手动创建一个标记为全局的 overlay（x1=-1 触发 draw_combined 的特殊逻辑）
-                    RgaOsd::FlowLineOverlay flo;
-                    flo.x1 = -1; flo.name = "Global";
-                    flo.total_in = lcnts[0].total_in;
-                    flo.total_out = lcnts[0].total_out;
-                    overlays.push_back(flo);
-                } else {
-                    // 线模式
-                    for (size_t li = 0; li < ldefs.size(); ++li) {
-                        RgaOsd::FlowLineOverlay flo;
-                        flo.x1 = ldefs[li].x1; flo.y1 = ldefs[li].y1;
-                        flo.x2 = ldefs[li].x2; flo.y2 = ldefs[li].y2;
-                        flo.name = ldefs[li].name.empty() ? ("L" + std::to_string(li)) : ldefs[li].name;
-                        if (li < lcnts.size()) {
-                            flo.total_in = lcnts[li].total_in;
-                            flo.total_out = lcnts[li].total_out;
-                        }
-                        overlays.push_back(flo);
-                    }
-                }
-            }
+      // OSD：组合绘制（跟踪框 + 流量线 + 计数文字）
+      // 如果 ch.counter->line_defs() 为空，内部会自动进入全局模式绘制
+      std::vector<RgaOsd::FlowLineOverlay> overlays;
+      if (ch.counter) {
+        auto ldefs = ch.counter->line_defs();
+        auto lcnts = ch.counter->counts();
 
-            osd_buf = ch.osd.draw_combined(frame, stracks_to_objs(tracks, cfg_.count_classes), overlays);
-
-            // 更新流量快照（供 stats 线程读取）
-            if (ch.counter) {
-                FlowStats snap;
-                snap.channel_id    = channel_id;
-                snap.active_tracks = static_cast<int>(tracks.size());
-                auto lcs = ch.counter->counts();
-                for (auto &lc : lcs) {
-                    FlowLineCount flc;
-                    flc.line_name  = lc.line_name;
-                    flc.total_in   = lc.total_in;
-                    flc.total_out  = lc.total_out;
-                    for (auto &[cls, p] : lc.by_class)
-                        flc.by_class.push_back({cls, p});
-                    snap.lines.push_back(flc);
-                }
-                std::lock_guard<std::mutex> lg(ch.flow_mu);
-                ch.flow_snap = std::move(snap);
-            }
-            ch.track_latency.record(now_us() - t_trk0);
+        if (ldefs.empty() && !lcnts.empty()) {
+          // 全局模式：手动创建一个标记为全局的 overlay（x1=-1 触发
+          // draw_combined 的特殊逻辑）
+          RgaOsd::FlowLineOverlay flo;
+          flo.x1 = -1;
+          flo.name = "Global";
+          flo.total_in = lcnts[0].total_in;
+          flo.total_out = lcnts[0].total_out;
+          overlays.push_back(flo);
         } else {
-            // 未启用跟踪：普通 OSD
-            if (result->has_detections && !result->detections.empty()) {
-                osd_buf = ch.osd.draw(frame, result->detections);
+          // 线模式
+          for (size_t li = 0; li < ldefs.size(); ++li) {
+            RgaOsd::FlowLineOverlay flo;
+            flo.x1 = ldefs[li].x1;
+            flo.y1 = ldefs[li].y1;
+            flo.x2 = ldefs[li].x2;
+            flo.y2 = ldefs[li].y2;
+            flo.name = ldefs[li].name.empty() ? ("L" + std::to_string(li))
+                                              : ldefs[li].name;
+            if (li < lcnts.size()) {
+              flo.total_in = lcnts[li].total_in;
+              flo.total_out = lcnts[li].total_out;
             }
+            overlays.push_back(flo);
+          }
         }
+      }
 
-        // ── MPP 编码 ────────────────────────────────────────────────────────
-        // 使用 OSD 输出帧（non-inplace）或原始帧（inplace）
-        int enc_fd     = osd_buf ? osd_buf->fd      : frame->dma_fd;
-        int enc_w      = osd_buf ? osd_buf->width   : frame->width;
-        int enc_h      = osd_buf ? osd_buf->height  : frame->height;
-        int enc_hs     = osd_buf ? osd_buf->hor_stride : frame->hor_stride;
-        int enc_vs     = osd_buf ? osd_buf->ver_stride : frame->ver_stride;
+      osd_buf = ch.osd.draw_combined(
+          frame, stracks_to_objs(tracks, cfg_.count_classes), overlays);
 
-        const uint64_t t_enc0 = now_us();
-        EncodedPacketPtr encoded = ch.encoder.encode(
-            enc_fd, enc_w, enc_h, enc_hs, enc_vs, frame->pts);
-        ch.encode_latency.record(now_us() - t_enc0);
-
-        // 归还 OSD 缓冲（non-inplace 模式）
-        ch.osd.release(osd_buf);
-
-        if (encoded) {
-            ch.stats.push_bytes.fetch_add(encoded->data.size(), std::memory_order_relaxed);
-            ch.pusher.push(encoded);
-            push_total_.fetch_add(1, std::memory_order_relaxed);
-
-            if (frame->decode_done_us > 0) {
-                ch.stats.e2e_latency.record(now_us() - frame->decode_done_us);
-            }
-            ch.stats.push_frames.fetch_add(1, std::memory_order_relaxed);
+      // 更新流量快照（供 stats 线程读取）
+      if (ch.counter) {
+        FlowStats snap;
+        snap.channel_id = channel_id;
+        snap.active_tracks = static_cast<int>(tracks.size());
+        auto lcs = ch.counter->counts();
+        for (auto &lc : lcs) {
+          FlowLineCount flc;
+          flc.line_name = lc.line_name;
+          flc.total_in = lc.total_in;
+          flc.total_out = lc.total_out;
+          for (auto &[cls, p] : lc.by_class)
+            flc.by_class.push_back({cls, p});
+          snap.lines.push_back(flc);
         }
+        std::lock_guard<std::mutex> lg(ch.flow_mu);
+        ch.flow_snap = std::move(snap);
+      }
+      ch.track_latency.record(now_us() - t_trk0);
+    } else {
+      // 未启用跟踪：普通 OSD
+      if (result->has_detections && !result->detections.empty()) {
+        osd_buf = ch.osd.draw(frame, result->detections);
+      }
     }
 
-    LOG_INFO(TAG, "[encode ch%d] stopped (pushed=%llu)", channel_id,
-             static_cast<unsigned long long>(ch.stats.push_frames.load()));
+    // ── MPP 编码 ────────────────────────────────────────────────────────
+    // 使用 OSD 输出帧（non-inplace）或原始帧（inplace）
+    int enc_fd = osd_buf ? osd_buf->fd : frame->dma_fd;
+    int enc_w = osd_buf ? osd_buf->width : frame->width;
+    int enc_h = osd_buf ? osd_buf->height : frame->height;
+    int enc_hs = osd_buf ? osd_buf->hor_stride : frame->hor_stride;
+    int enc_vs = osd_buf ? osd_buf->ver_stride : frame->ver_stride;
+
+    const uint64_t t_enc0 = now_us();
+    EncodedPacketPtr encoded =
+        ch.encoder.encode(enc_fd, enc_w, enc_h, enc_hs, enc_vs, frame->pts);
+    ch.encode_latency.record(now_us() - t_enc0);
+
+    // 归还 OSD 缓冲（non-inplace 模式）
+    ch.osd.release(osd_buf);
+
+    if (encoded) {
+      ch.stats.push_bytes.fetch_add(encoded->data.size(),
+                                    std::memory_order_relaxed);
+      ch.pusher.push(encoded);
+      push_total_.fetch_add(1, std::memory_order_relaxed);
+
+      if (frame->decode_done_us > 0) {
+        ch.stats.e2e_latency.record(now_us() - frame->decode_done_us);
+      }
+      ch.stats.push_frames.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+  LOG_INFO(TAG, "[encode ch%d] stopped (pushed=%llu)", channel_id,
+           static_cast<unsigned long long>(ch.stats.push_frames.load()));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Stats 快照接口
 // ─────────────────────────────────────────────────────────────────────────────
 
-std::vector<OutputManager::ChannelOutSnap> OutputManager::snapshot_channel_outputs() {
-    std::vector<ChannelOutSnap> snaps;
-    for (int i = 0; i < static_cast<int>(channels_.size()); ++i) {
-        auto &ch = *channels_[i];
-        ChannelOutSnap s;
-        s.ch_id             = i;
-        s.push_frames_cumul = ch.stats.push_frames.load(std::memory_order_relaxed);
-        s.push_bytes_cumul  = ch.stats.push_bytes.load(std::memory_order_relaxed);
-        s.dropped_cumul     = ch.stats.dropped_encode.load(std::memory_order_relaxed);
-        s.queue_depth       = ch.encode_queue.size();
-        s.queue_max         = ch.encode_queue.max_size();
-        s.enc               = ch.encode_latency.snapshot_and_reset();
-        s.trk               = ch.track_latency.snapshot_and_reset();
-        s.e2e               = ch.stats.e2e_latency.snapshot_and_reset();
-        snaps.push_back(s);
-    }
-    return snaps;
+std::vector<OutputManager::ChannelOutSnap>
+OutputManager::snapshot_channel_outputs() {
+  std::vector<ChannelOutSnap> snaps;
+  for (int i = 0; i < static_cast<int>(channels_.size()); ++i) {
+    auto &ch = *channels_[i];
+    ChannelOutSnap s;
+    s.ch_id = i;
+    s.push_frames_cumul = ch.stats.push_frames.load(std::memory_order_relaxed);
+    s.push_bytes_cumul = ch.stats.push_bytes.load(std::memory_order_relaxed);
+    s.dropped_cumul = ch.stats.dropped_encode.load(std::memory_order_relaxed);
+    s.queue_depth = ch.encode_queue.size();
+    s.queue_max = ch.encode_queue.max_size();
+    s.enc = ch.encode_latency.snapshot_and_reset();
+    s.trk = ch.track_latency.snapshot_and_reset();
+    s.e2e = ch.stats.e2e_latency.snapshot_and_reset();
+    snaps.push_back(s);
+  }
+  return snaps;
 }
 
 std::vector<FlowStats> OutputManager::snapshot_flow_stats() const {
-    std::vector<FlowStats> result;
-    for (auto &ch : channels_) {
-        if (!ch->tracker) continue;
-        std::lock_guard<std::mutex> lg(ch->flow_mu);
-        result.push_back(ch->flow_snap);
-    }
-    return result;
+  std::vector<FlowStats> result;
+  for (auto &ch : channels_) {
+    if (!ch->tracker)
+      continue;
+    std::lock_guard<std::mutex> lg(ch->flow_mu);
+    result.push_back(ch->flow_snap);
+  }
+  return result;
 }
 
 OutputManager::MergeOutSnap OutputManager::snapshot_merge_output() {
-    MergeOutSnap s;
-    s.push_frames_cumul = push_total_.load(std::memory_order_relaxed);
-    s.push_bytes_cumul  = merge_push_bytes_.load(std::memory_order_relaxed);
-    s.enc               = merge_encode_latency_.snapshot_and_reset();
-    s.ch_e2e.reserve(merge_ch_e2e_.size());
-    for (auto &tracker_ptr : merge_ch_e2e_) {
-        s.ch_e2e.push_back(tracker_ptr->snapshot_and_reset());
-    }
-    return s;
+  MergeOutSnap s;
+  s.push_frames_cumul = push_total_.load(std::memory_order_relaxed);
+  s.push_bytes_cumul = merge_push_bytes_.load(std::memory_order_relaxed);
+  s.enc = merge_encode_latency_.snapshot_and_reset();
+  s.ch_e2e.reserve(merge_ch_e2e_.size());
+  for (auto &tracker_ptr : merge_ch_e2e_) {
+    s.ch_e2e.push_back(tracker_ptr->snapshot_and_reset());
+  }
+  return s;
 }

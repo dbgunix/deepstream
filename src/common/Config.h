@@ -15,7 +15,7 @@ struct Config {
   std::string zlm_ini_path = "./zlm_config.ini";
   int zlm_rtmp_port = 11935;
   int zlm_rtsp_port = 10554;
-  int zlm_http_port = 10080;
+  int zlm_http_port = 20080;
 
   // ── 输入流（支持多路）────────────────────────────────────────────────────
   // 通过 --input <url> 可重复指定多路，第一次 --input 覆盖默认值
