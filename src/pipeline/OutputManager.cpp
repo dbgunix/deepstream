@@ -302,8 +302,19 @@ void OutputManager::on_infer_result(InferResultPtr result) {
       // 尝试从 next_seq 开始连续推入队列
       while (true) {
         auto it = ch.reorder_map.find(ch.next_seq);
-        if (it == ch.reorder_map.end())
+        if (it == ch.reorder_map.end()) {
+          // 自愈逻辑：如果 next_seq 落后于 map 中最小序号且积压开始出现，自动跳跃
+          if (!ch.reorder_map.empty() && 
+              ch.next_seq < ch.reorder_map.begin()->first && 
+              ch.reorder_map.size() > 5) {
+            LOG_DEBUG(TAG, "ch%d: next_seq(%llu) behind map start(%llu), jumping",
+                      ch_id, (unsigned long long)ch.next_seq, 
+                      (unsigned long long)ch.reorder_map.begin()->first);
+            ch.next_seq = ch.reorder_map.begin()->first;
+            continue;
+          }
           break;
+        }
 
         InferResultPtr ready = std::move(it->second);
         ch.reorder_map.erase(it);
@@ -329,10 +340,10 @@ void OutputManager::on_infer_result(InferResultPtr result) {
         }
       }
 
-      // 防火墙：防止重排缓存无限增长（例如发生极其异常的乱序或丢失通知）
-      if (ch.reorder_map.size() > 100) {
+      // 防火墙：防止重排缓存无限增长
+      if (ch.reorder_map.size() > 20) {
         LOG_WARN(TAG,
-                 "ch%d reorder cache too large (%zu), clearing to avoid hang",
+                 "ch%d reorder cache too large (%zu), force forwarding to next frame",
                  ch_id, ch.reorder_map.size());
         ch.next_seq = ch.reorder_map.rbegin()->first;
         ch.reorder_map.clear();
