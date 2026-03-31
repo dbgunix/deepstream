@@ -7,7 +7,6 @@
 #include "../pipeline/DmaBufPool.h"
 
 #include <rknn_api.h>
-#include <unordered_map>
 #include <vector>
 
 /**
@@ -89,8 +88,10 @@ private:
     std::vector<rknn_tensor_attr> input_attrs_;
     std::vector<rknn_tensor_attr> output_attrs_;
 
-    // 零拷贝状态（方案B）
-    std::unordered_map<int, rknn_tensor_mem*> input_mem_map_;
+    // 零拷贝状态（方案B：rknn_create_mem 固定 tensor 内存 + memcpy）
+    // 原理：由 rknn 分配对齐好的 tensor 内存，注册一次，每次 infer 只需 memcpy
+    // 避免跨分配器 DMA-BUF FD 注册（MPP DmaBuf → RKNN）的 size 对齐不一致问题
+    rknn_tensor_mem *input_tensor_mem_{nullptr};  // rknn 分配的固定输入张量内存
     bool use_zero_copy_{false};
 
     // 延迟追踪：分阶段计时（stats 线程定期快照）

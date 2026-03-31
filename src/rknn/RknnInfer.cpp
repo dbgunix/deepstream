@@ -107,13 +107,10 @@ bool RknnInfer::query_io_info() {
 }
 
 void RknnInfer::destroy() {
-    // 先释放零拷贝注册的 rknn_tensor_mem（ctx_ 仍有效时调用）
-    if (!input_mem_map_.empty()) {
-        for (auto &[fd, mem] : input_mem_map_) {
-            if (mem) rknn_destroy_mem(ctx_, mem);
-        }
-        input_mem_map_.clear();
-        use_zero_copy_ = false;
+    if (input_tensor_mem_) {
+        if (ctx_) rknn_destroy_mem(ctx_, input_tensor_mem_);
+        input_tensor_mem_ = nullptr;
+        use_zero_copy_    = false;
     }
 
     if (ctx_) {
@@ -129,39 +126,44 @@ bool RknnInfer::register_input_bufs(const std::vector<DmaBuf*> &bufs) {
         return false;
     }
 
-    // 前置检查：input[0] 必须是 8-bit NHWC
-    if (input_attrs_[0].type != RKNN_TENSOR_UINT8 && input_attrs_[0].type != RKNN_TENSOR_INT8) {
-        LOG_ERROR(TAG, "register_input_bufs: input[0].type is not 8-bit (%d), "
-                       "zero-copy requires INT8/UINT8 model", input_attrs_[0].type);
-        return false;
-    }
+    // 前置棃查：input[0] 必须是 NHWC 格式
     if (input_attrs_[0].fmt != RKNN_TENSOR_NHWC) {
         LOG_ERROR(TAG, "register_input_bufs: input[0].fmt is not NHWC (%d), "
                        "zero-copy requires NHWC layout", input_attrs_[0].fmt);
         return false;
     }
 
-    // 释放之前可能存在的旧注册
-    for (auto &[fd, mem] : input_mem_map_) {
-        if (mem) rknn_destroy_mem(ctx_, mem);
+    // 释放旹可能已存在的旧分配
+    if (input_tensor_mem_) {
+        rknn_destroy_mem(ctx_, input_tensor_mem_);
+        input_tensor_mem_ = nullptr;
     }
-    input_mem_map_.clear();
 
-    for (DmaBuf *buf : bufs) {
-        if (!buf || buf->fd < 0) continue;
+    // 由 RKNN 自己分配对齐好的固定 tensor 内存，避免 MPP DmaBuf 分配器的对齐不匹配问题
+    uint32_t tensor_size = input_attrs_[0].size_with_stride;
+    input_tensor_mem_ = rknn_create_mem(ctx_, tensor_size);
+    if (!input_tensor_mem_) {
+        LOG_ERROR(TAG, "rknn_create_mem failed (size=%u)", tensor_size);
+        return false;
+    }
 
-        rknn_tensor_mem *mem = rknn_create_mem_from_fd(
-            ctx_, buf->fd, nullptr, buf->size, 0);
-        if (!mem) {
-            LOG_ERROR(TAG, "rknn_create_mem_from_fd failed for fd=%d", buf->fd);
-            return false;
-        }
-
-        input_mem_map_[buf->fd] = mem;
+    // 一次性把这块内存绑定到 NPU 输入 tensor
+    // pass_through=0: 驱动层负责 UINT8-NHWC 转换为模型内部格式（包括 INT8 量化）
+    rknn_tensor_attr attr = input_attrs_[0];
+    attr.type         = RKNN_TENSOR_UINT8;  // 我们会输入 UINT8 RGB888
+    attr.fmt          = RKNN_TENSOR_NHWC;
+    attr.pass_through = 0;
+    int ret = rknn_set_io_mem(ctx_, input_tensor_mem_, &attr);
+    if (ret != RKNN_SUCC) {
+        LOG_ERROR(TAG, "rknn_set_io_mem failed during setup: %d", ret);
+        rknn_destroy_mem(ctx_, input_tensor_mem_);
+        input_tensor_mem_ = nullptr;
+        return false;
     }
 
     use_zero_copy_ = true;
-    LOG_INFO(TAG, "Zero-copy mode enabled (Model type=%d)", input_attrs_[0].type);
+    LOG_INFO(TAG, "Zero-copy enabled: rknn_create_mem size=%u, model type=%d",
+             tensor_size, (int)input_attrs_[0].type);
     return true;
 }
 
@@ -177,22 +179,15 @@ bool RknnInfer::infer(const DmaBuf *rgb_buf,
     const uint64_t t_npu0 = now_us();
 
     bool zero_copy_ok = false;
-    if (use_zero_copy_) {
-        auto it = input_mem_map_.find(rgb_buf->fd);
-        if (it != input_mem_map_.end() && it->second) {
-            // 配置输入属性：告知驱动 buffer 中是 UINT8 NHWC 像素
-            // 如果模型是 INT8，驱动会利用 NPU 的 InputProxy 进行硬件级转换和归一化
-            rknn_tensor_attr attr = input_attrs_[0];
-            attr.type         = RKNN_TENSOR_UINT8;
-            attr.fmt          = RKNN_TENSOR_NHWC;
-            attr.pass_through = 0; // 0 表示让驱动做必要的格式/类型转换
-
-            ret = rknn_set_io_mem(ctx_, it->second, &attr);
-            if (ret == RKNN_SUCC) {
-                zero_copy_ok = true;
-            } else {
-                LOG_WARN(TAG, "rknn_set_io_mem failed: %d", ret);
-            }
+    if (use_zero_copy_ && input_tensor_mem_ && input_tensor_mem_->virt_addr) {
+        // 将 RGA 输出的 RGB888 拷贝进 RKNN 管理的固定 tensor 内存
+        // 这是比 rknn_inputs_set 更快的方式：RKNN 不需要每次重新分配 + 采模板
+        const size_t rgb_bytes = static_cast<size_t>(input_w_ * input_h_ * 3);
+        if (rgb_buf->virt_addr) {
+            memcpy(input_tensor_mem_->virt_addr, rgb_buf->virt_addr, rgb_bytes);
+            zero_copy_ok = true;
+        } else {
+            LOG_WARN(TAG, "zero-copy: rgb_buf->virt_addr is null, fallback");
         }
     }
 
