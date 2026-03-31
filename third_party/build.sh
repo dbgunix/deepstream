@@ -142,8 +142,8 @@ clone_or_update() {
     fi
 }
 
-# ── 1. MPP（使用系统自带的mpp库，自己编译的有点问题，暂时不编译了）────────────────────────────────────────────────────────────
-#section "MPP — Rockchip Media Process Platform（静态库）"
+# ── 1. MPP（使用系统自带的mpp库，暂时不编译了）────────────────────────────────────────────────────────────
+#section "MPP — Rockchip Media Process Platform（动态库）"
 #
 #if should_build mpp && need_build "librockchip_mpp.so"; then
 #    clone_or_update mpp "https://github.com/rockchip-linux/mpp.git"
