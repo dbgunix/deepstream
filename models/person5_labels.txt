@@ -1,0 +1,5 @@
+pedestrians
+riders
+partially-visible-person
+ignore-regions
+crowd
