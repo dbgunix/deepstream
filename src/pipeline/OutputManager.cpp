@@ -171,14 +171,19 @@ bool OutputManager::init(const Config &cfg, int num_channels,
 
       // OSD：为了避免产生拖影（直接修改解码参考帧会导致画面污染），
       // 建议始终使用 non-inplace 模式（在拷贝出的新 buffer 上绘制）
-      bool use_inplace = false;
-      if (!ch->osd.init(cfg.output_width, cfg.output_height, use_inplace)) {
-        LOG_ERROR(TAG, "ch%d OSD init failed", i);
-        return false;
-      }
-      if (!ch->encoder.init(cfg)) {
-        LOG_ERROR(TAG, "ch%d encoder init failed", i);
-        return false;
+      // 允许延迟初始化：如果宽度为 0，则由推流线程根据首帧分辨率自适应初始化
+      if (cfg.output_width > 0 && cfg.output_height > 0) {
+        bool use_inplace = false;
+        if (!ch->osd.init(cfg.output_width, cfg.output_height, use_inplace)) {
+          LOG_ERROR(TAG, "ch%d OSD init failed", i);
+          return false;
+        }
+        if (!ch->encoder.init(cfg)) {
+          LOG_ERROR(TAG, "ch%d encoder init failed", i);
+          return false;
+        }
+      } else {
+        LOG_INFO(TAG, "ch%d output resolution set to 0, entering auto-detect mode", i);
       }
 
       // 每路流名：<output_stream>_ch0 / _ch1 / ...
@@ -341,7 +346,7 @@ void OutputManager::on_infer_result(InferResultPtr result) {
       }
 
       // 防火墙：防止重排缓存无限增长
-      if (ch.reorder_map.size() > 20) {
+      if (ch.reorder_map.size() > 40) {
         LOG_WARN(TAG,
                  "ch%d reorder cache too large (%zu), force forwarding to next frame",
                  ch_id, ch.reorder_map.size());
@@ -427,6 +432,27 @@ void OutputManager::encode_thread_fn(int channel_id) {
     const auto &frame = result->frame;
     if (!frame || frame->dma_fd < 0)
       continue;
+
+    // ── 延迟初始化检查 (Lazy Initialization) ──────────────────────────
+    // 如果 OSD 模块尚未初始化（代表进入了全自动探测模式），则根据首帧分辨率进行初始化
+    if (!ch.osd.isInited()) {
+        int w = frame->width;
+        int h = frame->height;
+        LOG_INFO("OutputManager", "ch%d first frame detect: %dx%d, initializing OSD/Encoder", 
+                 channel_id, w, h);
+        if (!ch.osd.init(w, h, false)) {
+            LOG_ERROR("OutputManager", "ch%d lazy OSD init failed", channel_id);
+            continue;
+        }
+        // 临时的配置副本，用于触发编码器初始化
+        Config lazy_cfg = cfg_;
+        lazy_cfg.output_width = w;
+        lazy_cfg.output_height = h;
+        if (!ch.encoder.init(lazy_cfg)) {
+            LOG_ERROR("OutputManager", "ch%d lazy encoder init failed", channel_id);
+            continue;
+        }
+    }
 
     ch.frame_id_seq++;
     const int fid = ch.frame_id_seq;
@@ -533,13 +559,40 @@ void OutputManager::encode_thread_fn(int channel_id) {
     int enc_hs = osd_buf ? osd_buf->hor_stride : frame->hor_stride;
     int enc_vs = osd_buf ? osd_buf->ver_stride : frame->ver_stride;
 
+    // ── PTS 偏移补偿保护（解决视频循环播放衔接处的晃动） ────────────────────────
+    uint64_t raw_pts = frame->pts;
+    
+    // 如果原始时戳大幅下降（>1秒），判定为视频循环衔接点
+    if (ch.last_raw_pts > 0 && raw_pts + 1000 < ch.last_raw_pts) {
+        uint32_t interval = 1000u / static_cast<uint32_t>(cfg_.fps);
+        ch.pts_offset = ch.last_pts + interval - raw_pts;
+        LOG_INFO("OutputManager", "ch%d: Video loop detected, applying offset compensation (new offset: %llu)",
+                 channel_id, (unsigned long long)ch.pts_offset);
+    }
+    ch.last_raw_pts = raw_pts;
+
+    uint64_t cur_pts = raw_pts + ch.pts_offset;
+
+    // 基础单调性兜底（应对极小的时戳乱序）
+    if (ch.last_pts > 0 && cur_pts <= ch.last_pts) {
+        cur_pts = ch.last_pts + 1;
+    }
+    ch.last_pts = cur_pts;
+
     const uint64_t t_enc0 = now_us();
     EncodedPacketPtr encoded =
-        ch.encoder.encode(enc_fd, enc_w, enc_h, enc_hs, enc_vs, frame->pts);
+        ch.encoder.encode(enc_fd, enc_w, enc_h, enc_hs, enc_vs, cur_pts);
     ch.encode_latency.record(now_us() - t_enc0);
 
-    // 归还 OSD 缓冲（non-inplace 模式）
-    ch.osd.release(osd_buf);
+    // 归还 OSD 缓冲（改为延迟 4 帧释放，不仅能防止硬件读写冲突，还能保持异步高性能）
+    if (osd_buf) {
+        ch.osd_history.push_back(osd_buf);
+        if (ch.osd_history.size() > 4) {
+            DmaBuf *old_buf = ch.osd_history.front();
+            ch.osd_history.pop_front();
+            ch.osd.release(old_buf);
+        }
+    }
 
     if (encoded) {
       ch.stats.push_bytes.fetch_add(encoded->data.size(),

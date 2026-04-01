@@ -1,6 +1,7 @@
 #include "common/Config.h"
 #include "common/Logger.h"
 #include "pipeline/MultiStreamPipeline.h"
+#include "rknn/YoloPostprocess.h"
 
 #include <csignal>
 #include <atomic>
@@ -98,9 +99,12 @@ int main(int argc, char **argv) {
 
     g_log_level = static_cast<LogLevel>(cfg.log_level);
     
-    // 正常启动时也会输出版本信息
+    // 正常启动时输出版本及设备信息
     print_version_info(cfg.model_path.c_str());
 
+    if (!cfg.labels_path.empty()) {
+        YoloPostprocess::load_labels(cfg.labels_path);
+    }
 
     cfg.dump();
 

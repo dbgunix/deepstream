@@ -31,8 +31,8 @@ struct Config {
   // ── 视频参数 ──────────────────────────────────────────────────────────────
   // INDEPENDENT 模式下代表各路分辨率（各路必须相同，或由解码自动确定）
   // MERGE 模式下代表输出画布分辨率
-  int output_width = 1280;
-  int output_height = 720;
+  int output_width = 0;
+  int output_height = 0;
   int fps = 30;
   int encode_bitrate = 4000000; // 4 Mbps CBR（MERGE 模式总码率）
   int encode_gop = 60;          // GOP = fps * 2
@@ -42,7 +42,8 @@ struct Config {
   int grid_cols = 2; // 每行最多几路
 
   // ── YOLO 模型 ─────────────────────────────────────────────────────────────
-  std::string model_path = "./models/yolov5s.rknn";
+  std::string model_path = "./models/person5_n_relu.rknn";
+  std::string labels_path = "./models/person5_labels.txt"; // 默认使用对应的标签文件
   int model_input_w = 640;
   int model_input_h = 640;
   // 要发挥 ByteTrack 的抗遮挡威力，YOLO必须输出低分框给它，所以这里降低

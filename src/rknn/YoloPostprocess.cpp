@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 
 // COCO 80 类别名称（简化版）
 static const char *kCocoLabels[] = {
@@ -34,6 +35,17 @@ static const char *kCocoLabels[] = {
     "vase",          "scissors",     "teddy bear",
     "hair drier",    "toothbrush"};
 static constexpr int kNumClasses = 80;
+static std::vector<std::string> g_user_labels;
+
+static const char* get_label(int id) {
+    if (id >= 0 && id < (int)g_user_labels.size()) {
+        return g_user_labels[id].c_str();
+    }
+    if (id >= 0 && id < (int)(sizeof(kCocoLabels)/sizeof(kCocoLabels[0]))) {
+        return kCocoLabels[id];
+    }
+    return "object";
+}
 
 // INT8 反量化辅助函数（affine quantization：f = (q - zp) * scale）
 static inline float deqnt(int8_t q, int32_t zp, float scale) {
@@ -120,7 +132,6 @@ YoloPostprocess::decode_yolov5(const std::vector<rknn_output> &outputs,
     int grid_h = input_h / (8 << head); // 80, 40, 20
     int grid_w = input_w / (8 << head);
     int num_anchors = 3;
-    int num_classes = kNumClasses;
     int stride_w = input_w / grid_w;
     int stride_h = input_h / grid_h;
     int grid_len = grid_h * grid_w;
@@ -131,12 +142,16 @@ YoloPostprocess::decode_yolov5(const std::vector<rknn_output> &outputs,
       int32_t zp    = attrs[head].zp;
       float   scale = attrs[head].scale;
 
-      // unsigmoid 阈值 -> INT8 阈值（提前计算，避免内层循环计算）
-      float thres_f  = -std::log(1.f / conf_thresh - 1.f); // unsigmoid(conf_thresh)
+      // 确定类别数：从 Tensor 维度动态推导 (C = 3 * (5 + cls))
+      int num_classes = (attrs[head].dims[1] / 3) - 5;
+      
+      // unsigmoid 阈值 -> INT8 阈值（增加安全性检查）
+      float safe_conf = std::max(1e-7f, std::min(0.999999f, conf_thresh));
+      float thres_f  = -std::log(1.f / safe_conf - 1.f); 
       float thres_qf = thres_f / scale + zp;
       int8_t thres_i8 = static_cast<int8_t>(
           std::max(-128.f, std::min(127.f, thres_qf)));
-
+      
       for (int a = 0; a < num_anchors; ++a) {
         float aw = anchors[head][a * 2];
         float ah = anchors[head][a * 2 + 1];
@@ -178,7 +193,7 @@ YoloPostprocess::decode_yolov5(const std::vector<rknn_output> &outputs,
             box.x1 = cx - bw / 2; box.y1 = cy - bh / 2;
             box.x2 = cx + bw / 2; box.y2 = cy + bh / 2;
             box.score = score; box.class_id = best_cls;
-            box.label = (best_cls < kNumClasses) ? kCocoLabels[best_cls] : "unknown";
+            box.label = get_label(best_cls);
             candidates.push_back(box);
           }
         }
@@ -191,8 +206,9 @@ YoloPostprocess::decode_yolov5(const std::vector<rknn_output> &outputs,
         float ah = anchors[head][a * 2 + 1];
         for (int gy = 0; gy < grid_h; ++gy) {
           for (int gx = 0; gx < grid_w; ++gx) {
-            int offset =
-                (a * grid_h * grid_w + gy * grid_w + gx) * (5 + num_classes);
+            // 动态获取类别数
+            int num_classes = (attrs[head].dims[1] / 3) - 5;
+            int offset = (a * grid_h * grid_w + gy * grid_w + gx) * (5 + num_classes);
             float obj = 1.f / (1.f + std::exp(-data[offset + 4]));
             if (obj < conf_thresh) continue;
 
@@ -216,7 +232,7 @@ YoloPostprocess::decode_yolov5(const std::vector<rknn_output> &outputs,
               box.x1 = cx - bw / 2; box.y1 = cy - bh / 2;
               box.x2 = cx + bw / 2; box.y2 = cy + bh / 2;
               box.score = score; box.class_id = c;
-              box.label = (c < kNumClasses) ? kCocoLabels[c] : "unknown";
+              box.label = get_label(c);
               candidates.push_back(box);
             }
           }
@@ -239,46 +255,63 @@ YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
                                bool is_quantized) {
   std::vector<DetectBox> candidates;
 
-  // 如果只有 1 个输出，走旧的合并路径
+  // 1-头路径（YOLOv5 合并头或 YOLOv8 导出时合并）
   if (outputs.size() == 1) {
-    const auto *data = static_cast<const float *>(outputs[0].buf);
     const auto &attr = attrs[0];
     int num_boxes = 0;
-    bool is_nchw = true;
+    int num_classes = 0;
+
+    // 解析维度找到 Box 维度（通常是 4+cls）
     for (uint32_t i = 0; i < attr.n_dims; ++i) {
-      if (attr.dims[i] == static_cast<uint32_t>(4 + kNumClasses)) {
-        if (i == attr.n_dims - 1) is_nchw = false;
-        for (uint32_t j = 0; j < attr.n_dims; ++j) {
-           if (attr.dims[j] != 1 && attr.dims[j] != static_cast<uint32_t>(4 + kNumClasses))
-             num_boxes = attr.dims[j];
-        }
-        break;
-      }
+        if (attr.dims[i] > 80 && attr.dims[i] < 100000) num_boxes = attr.dims[i];
+        else if (attr.dims[i] > 4 && attr.dims[i] <= 100) num_classes = attr.dims[i] - 4;
     }
-    if (num_boxes <= 0) return candidates;
-    for (int i = 0; i < num_boxes; ++i) {
-        float cx, cy, bw, bh;
-        int best_cls = 0; float best_score = 0.f;
-        if (is_nchw) {
-            cx = data[0*num_boxes+i]; cy = data[1*num_boxes+i];
-            bw = data[2*num_boxes+i]; bh = data[3*num_boxes+i];
-            for (int c = 0; c < kNumClasses; ++c) {
-                float s = data[(4+c)*num_boxes+i];
+
+    if (num_boxes <= 0 || num_classes <= 0) return candidates;
+
+    if (is_quantized) {
+        const int8_t *data = static_cast<const int8_t *>(outputs[0].buf);
+        int32_t zp = attr.zp;
+        float scale = attr.scale;
+        
+        for (int i = 0; i < num_boxes; ++i) {
+            float best_score = 0.f; int best_cls = 0;
+            // 简单假定 NCHW 格式：[1, 4+cls, num_boxes]
+            for (int c = 0; c < num_classes; ++c) {
+                float s = 1.f / (1.f + std::exp(-deqnt(data[(4 + c) * num_boxes + i], zp, scale)));
                 if (s > best_score) { best_score = s; best_cls = c; }
             }
-        } else {
-            const float *b = data + i * (4 + kNumClasses);
-            cx = b[0]; cy = b[1]; bw = b[2]; bh = b[3];
-            for (int c = 0; c < kNumClasses; ++c) {
-                if (b[4+c] > best_score) { best_score = b[4+c]; best_cls = c; }
-            }
+            if (best_score < conf_thresh) continue;
+            
+            float cx = deqnt(data[0 * num_boxes + i], zp, scale);
+            float cy = deqnt(data[1 * num_boxes + i], zp, scale);
+            float bw = deqnt(data[2 * num_boxes + i], zp, scale);
+            float bh = deqnt(data[3 * num_boxes + i], zp, scale);
+
+            DetectBox box;
+            box.x1 = cx - bw/2; box.y1 = cy - bh/2; box.x2 = cx + bw/2; box.y2 = cy + bh/2;
+            box.score = best_score; box.class_id = best_cls;
+            box.label = get_label(best_cls);
+            candidates.push_back(box);
         }
-        if (!(best_score >= conf_thresh)) continue;
-        DetectBox box;
-        box.x1 = cx - bw/2; box.y1 = cy - bh/2; box.x2 = cx + bw/2; box.y2 = cy + bh/2;
-        box.score = best_score; box.class_id = best_cls;
-        box.label = (best_cls < kNumClasses) ? kCocoLabels[best_cls] : "unknown";
-        candidates.push_back(box);
+    } else {
+        const float *data = static_cast<const float *>(outputs[0].buf);
+        for (int i = 0; i < num_boxes; ++i) {
+            float cx = data[0*num_boxes+i], cy = data[1*num_boxes+i];
+            float bw = data[2*num_boxes+i], bh = data[3*num_boxes+i];
+            float best_score = 0.f; int best_cls = 0;
+            for (int c = 0; c < num_classes; ++c) {
+                float s = 1.f / (1.f + std::exp(-data[(4 + c) * num_boxes + i]));
+                if (s > best_score) { best_score = s; best_cls = c; }
+            }
+            if (best_score < conf_thresh) continue;
+
+            DetectBox box;
+            box.x1 = cx - bw/2; box.y1 = cy - bh/2; box.x2 = cx + bw/2; box.y2 = cy + bh/2;
+            box.score = best_score; box.class_id = best_cls;
+            box.label = (best_cls < 80) ? kCocoLabels[best_cls] : "object";
+            candidates.push_back(box);
+        }
     }
     return candidates;
   }
@@ -346,7 +379,7 @@ YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
         }
 
         float cx = (static_cast<float>(g % grid_w) + 0.5f) * static_cast<float>(stride);
-        float cy = (static_cast<float>(g / grid_w) + 0.5f) * static_cast<float>(stride);
+        float cy = (static_cast<float>(static_cast<int>(g / (int)grid_w)) + 0.5f) * static_cast<float>(stride);
 
         DetectBox box;
         box.x1 = cx - l * static_cast<float>(stride);
@@ -355,7 +388,7 @@ YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
         box.y2 = cy + b * static_cast<float>(stride);
         box.score = score;
         box.class_id = best_cls;
-        box.label = (best_cls < kNumClasses) ? kCocoLabels[best_cls] : "unknown";
+        box.label = get_label(best_cls);
         candidates.push_back(box);
       }
     } else {
@@ -395,7 +428,7 @@ YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
         }
 
         float cx = (static_cast<float>(g % grid_w) + 0.5f) * static_cast<float>(stride);
-        float cy = (static_cast<float>(g / grid_w) + 0.5f) * static_cast<float>(stride);
+        float cy = (static_cast<float>(g / (int)grid_w) + 0.5f) * static_cast<float>(stride);
 
         DetectBox box;
         box.x1 = cx - l * static_cast<float>(stride);
@@ -404,7 +437,7 @@ YoloPostprocess::decode_yolov8(const std::vector<rknn_output> &outputs,
         box.y2 = cy + b * static_cast<float>(stride);
         box.score = score;
         box.class_id = best_cls;
-        box.label = (best_cls < kNumClasses) ? kCocoLabels[best_cls] : "unknown";
+        box.label = get_label(best_cls);
         candidates.push_back(box);
       }
     }
@@ -454,5 +487,22 @@ void YoloPostprocess::restore_coords(std::vector<DetectBox> &boxes, float scale,
         LOG_DEBUG("YoloPostprocess", "Restore: [%.1f, %.1f] -> [%.1f, %.1f] scale=%.3f img=%dx%d",
                   ox1, oy1, box.x1, box.y1, scale, orig_w, orig_h);
     }
+  }
+}
+
+void YoloPostprocess::load_labels(const std::string &path) {
+  g_user_labels.clear();
+  std::ifstream f(path);
+  if (f.is_open()) {
+    std::string line;
+    while (std::getline(f, line)) {
+      if (!line.empty()) {
+        if (line.back() == '\r') line.pop_back();
+        g_user_labels.push_back(line);
+      }
+    }
+    LOG_INFO("YoloPostprocess", "Loaded %zu labels from %s", g_user_labels.size(), path.c_str());
+  } else {
+    LOG_ERROR("YoloPostprocess", "Failed to open labels file: %s", path.c_str());
   }
 }

@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <title>DeepStream 4路流实时监控</title>
+    <title>DeepStream 监控中心 (固定 9 路)</title>
     <script src="https://cdn.bootcdn.net/ajax/libs/flv.js/1.6.2/flv.min.js"></script>
     <style>
         :root {
@@ -11,243 +11,152 @@
             --bg-color: #0a0a0a;
             --box-bg: #1a1a1a;
             --border-color: #333;
-            --accent-glow: rgba(0, 122, 255, 0.4);
         }
 
         body {
             background: var(--bg-color);
             color: #eee;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            font-family: -apple-system, sans-serif;
             margin: 0;
             padding: 20px;
-            overflow-x: hidden;
-        }
-
-        h2 {
-            font-weight: 300;
-            letter-spacing: 1px;
-            margin-bottom: 30px;
-            background: linear-gradient(120deg, #fff, #888);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
         }
 
         .grid {
             display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 20px;
-            max-width: 1600px;
+            grid-template-columns: repeat(3, 1fr); /* 固定 3 列 */
+            gap: 10px;
+            max-width: 1800px;
             margin: 0 auto;
         }
 
         .player-box {
-            background: var(--box-bg);
+            background: #000;
             border: 1px solid var(--border-color);
-            border-radius: 12px;
+            border-radius: 8px;
             position: relative;
+            aspect-ratio: 16/9;
             overflow: hidden;
-            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
-            cursor: pointer;
-        }
-
-        .player-box:hover {
-            border-color: var(--primary-color);
-            transform: translateY(-5px);
-            box-shadow: 0 15px 40px var(--accent-glow);
-            z-index: 10;
         }
 
         video {
             width: 100%;
-            aspect-ratio: 16/9;
+            height: 100%;
             display: block;
-            background: #000;
+            object-fit: contain;
         }
 
         .label {
             position: absolute;
-            top: 12px;
-            left: 12px;
-            background: rgba(0, 0, 0, 0.65); /* 够深，对比度才高 */
-            backdrop-filter: blur(6px);
-            -webkit-backdrop-filter: blur(6px);
-            padding: 4px 14px;
-            border-radius: 6px;
-            font-size: 18px;
-            font-weight: 600;
+            top: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(4px);
+            padding: 2px 10px;
+            border-radius: 4px;
+            font-size: 14px;
             z-index: 2;
-            border: 1px solid rgba(255, 255, 255, 0.15);
-            color: #ffffff; /* 纯白，对比度最高 */
-            pointer-events: none;
+            color: #fff;
+            border: 1px solid rgba(255,255,255,0.1);
         }
 
         .fs-btn {
             position: absolute;
-            bottom: 12px;
-            right: 12px;
+            bottom: 10px;
+            right: 10px;
             background: rgba(255, 255, 255, 0.1);
-            backdrop-filter: blur(8px);
             border: none;
             color: white;
-            padding: 8px;
+            padding: 5px;
             border-radius: 50%;
-            width: 36px;
-            height: 36px;
             cursor: pointer;
-            opacity: 0;
-            transition: opacity 0.2s, background 0.2s;
-            display: flex;
-            align-items: center;
-            justify-content: center;
             z-index: 3;
+            opacity: 0.5;
         }
 
-        .player-box:hover .fs-btn {
-            opacity: 1;
-        }
+        .fs-btn:hover { opacity: 1; background: var(--primary-color); }
 
-        .fs-btn:hover {
-            background: var(--primary-color);
-        }
-
-        /* 全屏时的特殊样式 */
-        .player-box:fullscreen {
-            border-radius: 0;
-            padding: 0;
-            background: #000;
-        }
-        .player-box:fullscreen video {
-            height: 100vh;
-            width: 100vw;
-            object-fit: contain;
-        }
-    </style>
-</head>
-
-<body>
-    <div class="header-bar">
-        <h2>RK3588 DeepStream 实时监控中心</h2>
-        <button class="main-fs-btn" onclick="toggleGlobalFS()">进入全屏大屏模式</button>
-    </div>
-
-    <!-- 这里的 dashboard 就是我们要开启全屏的容器 -->
-    <div id="dashboard" class="grid">
-        <div class="player-box" onclick="toggleSingleFS(this)">
-            <div class="label">摄像头 0</div>
-            <video id="v0" muted autoplay></video>
-            <button class="fs-btn" onclick="event.stopPropagation(); toggleSingleFS(this.parentElement)">⛶</button>
-        </div>
-        <div class="player-box" onclick="toggleSingleFS(this)">
-            <div class="label">摄像头 1</div>
-            <video id="v1" muted autoplay></video>
-            <button class="fs-btn" onclick="event.stopPropagation(); toggleSingleFS(this.parentElement)">⛶</button>
-        </div>
-        <div class="player-box" onclick="toggleSingleFS(this)">
-            <div class="label">摄像头 2</div>
-            <video id="v2" muted autoplay></video>
-            <button class="fs-btn" onclick="event.stopPropagation(); toggleSingleFS(this.parentElement)">⛶</button>
-        </div>
-        <div class="player-box" onclick="toggleSingleFS(this)">
-            <div class="label">摄像头 3</div>
-            <video id="v3" muted autoplay></video>
-            <button class="fs-btn" onclick="event.stopPropagation(); toggleSingleFS(this.parentElement)">⛶</button>
-        </div>
-    </div>
-
-    <style>
         .header-bar {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            max-width: 1600px;
+            max-width: 1800px;
             margin: 0 auto 20px;
-            padding: 0 10px;
         }
 
         .main-fs-btn {
             background: var(--primary-color);
             color: white;
             border: none;
-            padding: 10px 20px;
-            border-radius: 8px;
+            padding: 8px 16px;
+            border-radius: 6px;
             cursor: pointer;
-            font-weight: 500;
-            transition: opacity 0.3s;
         }
 
-        .main-fs-btn:hover {
-            opacity: 0.9;
-        }
-
-        /* 全屏大屏模式下的样式适配 */
         #dashboard:fullscreen {
-            padding: 10px;
+            padding: 5px;
             background: #000;
-            width: 100vw;
-            height: 100vh;
-            grid-template-rows: repeat(2, 1fr);
-            gap: 10px;
-            box-sizing: border-box;
-        }
-
-        #dashboard:fullscreen .player-box {
-            height: 100%;
-        }
-
-        #dashboard:fullscreen video {
-            height: 100%;
-            object-fit: fill; /* 填满格子 */
+            grid-template-columns: repeat(3, 1fr) !important;
+            grid-template-rows: repeat(3, 1fr) !important;
+            gap: 5px;
         }
     </style>
+</head>
+
+<body>
+    <div class="header-bar">
+        <h2>RK3588 DeepStream 监控中心 (固定 9 路 3x3)</h2>
+        <button class="main-fs-btn" onclick="toggleGlobalFS()">全屏模式</button>
+    </div>
+
+    <div id="dashboard" class="grid"></div>
 
     <script>
-        // 全局全屏 (4路画面)
         function toggleGlobalFS() {
-            var el = document.getElementById('dashboard');
-            if (!document.fullscreenElement) {
-                el.requestFullscreen().catch(err => alert(err.message));
-            } else {
-                document.exitFullscreen();
-            }
+            const el = document.getElementById('dashboard');
+            if (!document.fullscreenElement) el.requestFullscreen();
+            else document.exitFullscreen();
         }
 
-        // 单路全屏
         function toggleSingleFS(el) {
-            if (!document.fullscreenElement) {
-                el.requestFullscreen().catch(err => alert(err.message));
-            } else {
-                document.exitFullscreen();
-            }
+            if (!document.fullscreenElement) el.requestFullscreen();
+            else document.exitFullscreen();
         }
 
-        function startPlayer(id, ch) {
+        function createPlayer(ch) {
+            const dashboard = document.getElementById('dashboard');
+            const box = document.createElement('div');
+            box.className = 'player-box';
+            box.innerHTML = `
+                <div class="label">摄像头 ${ch}</div>
+                <video id="v${ch}" muted autoplay></video>
+                <button class="fs-btn" onclick="event.stopPropagation(); toggleSingleFS(this.parentElement)">⛶</button>
+            `;
+            dashboard.appendChild(box);
+            
             if (flvjs.isSupported()) {
-                var el = document.getElementById(id);
-                var host = window.location.hostname || "localhost";
-                var url = 'http://' + host + ':20080/live/deepstream_ch' + ch + '.live.flv';
-
-                var player = flvjs.createPlayer({
-                    type: 'flv',
-                    url: url,
-                    isLive: true,
-                    enableWorker: true,
-                    enableStashBuffer: false,
-                    stashInitialSize: 128
-                });
+                const el = document.getElementById(`v${ch}`);
+                const host = window.location.hostname || "localhost";
+                const port = 20080;
+                
+                // 恢复 WebSocket 协议以绕过并发连接限制
+                const url = `ws://${host}:${port}/live/deepstream_ch${ch}.live.flv`;
+                const player = flvjs.createPlayer({ type: 'flv', url: url, isLive: true, enableStashBuffer: false });
                 player.attachMediaElement(el);
                 player.load();
-                setTimeout(() => { player.play().catch(e => {}); }, 500);
+                setTimeout(() => player.play().catch(e=>{}), 500);
+
+                // 简单的自动重联
+                player.on(flvjs.Events.ERROR, () => {
+                    setTimeout(() => { player.unload(); player.load(); player.play(); }, 3000);
+                });
             }
         }
 
-        window.onload = function () {
-            startPlayer('v0', 0);
-            startPlayer('v1', 1);
-            startPlayer('v2', 2);
-            startPlayer('v3', 3);
-        }
+        window.onload = () => {
+            for (let i = 0; i < 9; i++) {
+                createPlayer(i);
+            }
+        };
     </script>
 </body>
-
 </html>

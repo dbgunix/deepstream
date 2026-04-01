@@ -16,17 +16,20 @@ static void print_usage(const char *prog) {
       "  --output-stream <str>  ZLMediaKit stream name (default: deepstream)\n"
       "  --output-mode <mode>   Output mode: merge or independent (default: "
       "independent)\n"
-      "  --output-width <n>     Output width (default: 1280)\n"
-      "  --output-height <n>    Output height (default: 720)\n"
+      "  --output-width <n>     Output width (default: 0, auto-detect)\n"
+      "  --output-height <n>    Output height (default: 0, auto-detect)\n"
       "  --grid-cols <n>        Columns in merge grid layout (default: 2)\n"
+      "  --http-port <n>        ZLMediaKit HTTP/WS port (default: 20080)\n"
+      "  --rtsp-port <n>        ZLMediaKit RTSP port (default: 10554)\n"
+      "  --rtmp-port <n>        ZLMediaKit RTMP port (default: 11935)\n"
       "\n"
       "Video:\n"
       "  --fps <n>              Target FPS (default: 30)\n"
       "  --bitrate <bps>        Encode bitrate in bps (default: 4000000)\n"
       "\n"
       "YOLO:\n"
-      "  --model <path>         RKNN model path (default: "
-      "./models/yolov5s.rknn)\n"
+      "  --model <path>         RKNN model path (default: ./models/person5_n_relu.rknn)\n"
+      "  --labels <path>        Labels text file (optional, default: ./models/person5_labels.txt)\n"
       "  --conf <f>             Confidence threshold (default: 0.45)\n"
       "  --nms <f>              NMS threshold (default: 0.45)\n"
       "  --infer-workers <n>    Inference thread count (default: 6)\n"
@@ -128,6 +131,11 @@ bool Config::parse(int argc, char **argv) {
       if (!v)
         return false;
       model_path = v;
+    } else if (strcmp(argv[i], "--labels") == 0) {
+      const char *v = next();
+      if (!v)
+        return false;
+      labels_path = v;
     } else if (strcmp(argv[i], "--bitrate") == 0) {
       const char *v = next();
       if (!v)
@@ -149,6 +157,21 @@ bool Config::parse(int argc, char **argv) {
       if (!v)
         return false;
       nms_threshold = static_cast<float>(atof(v));
+    } else if (strcmp(argv[i], "--http-port") == 0) {
+      const char *v = next();
+      if (!v)
+        return false;
+      zlm_http_port = atoi(v);
+    } else if (strcmp(argv[i], "--rtsp-port") == 0) {
+      const char *v = next();
+      if (!v)
+        return false;
+      zlm_rtsp_port = atoi(v);
+    } else if (strcmp(argv[i], "--rtmp-port") == 0) {
+      const char *v = next();
+      if (!v)
+        return false;
+      zlm_rtmp_port = atoi(v);
     } else if (strcmp(argv[i], "--infer-workers") == 0) {
       const char *v = next();
       if (!v)
@@ -268,7 +291,13 @@ void Config::dump() const {
            output_height, grid_cols);
   LOG_INFO("Config", "  RTMP           : rtmp://localhost:%d/%s/%s",
            zlm_rtmp_port, output_app.c_str(), output_stream.c_str());
+  LOG_INFO("Config", "  RTSP           : rtsp://localhost:%d/%s/%s",
+           zlm_rtsp_port, output_app.c_str(), output_stream.c_str());
+  LOG_INFO("Config", "  HTTP/WS        : http://localhost:%d (for WebUI)",
+           zlm_http_port);
   LOG_INFO("Config", "  RKNN Model     : %s", model_path.c_str());
+  if (!labels_path.empty())
+    LOG_INFO("Config", "  Labels File    : %s", labels_path.c_str());
   LOG_INFO("Config", "  Model Input    : %dx%d", model_input_w, model_input_h);
   LOG_INFO("Config", "  FPS / Bitrate  : %d / %d bps", fps, encode_bitrate);
   LOG_INFO("Config", "  Conf / NMS     : %.2f / %.2f", conf_threshold,

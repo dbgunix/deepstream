@@ -1,10 +1,15 @@
 cmake --build build -j$(nproc) && \
   ./build/DeepStream \
-  --infer-workers 6 \
-  --model ./models/yolov5s.rknn \
-  --input rtsp://localhost:8554/live/test \
-  --input rtsp://localhost:8554/live/test \
-  --input rtsp://localhost:8554/live/test \
-  --input rtsp://localhost:8554/live/test \
+  --fps 25 \
+  --infer-workers 12 \
   --count-classes 0 \
-  --enable-tracking 
+  --enable-tracking \
+  --input "rtsp://localhost:8554/live/test?transport=tcp" \
+  --input "rtsp://localhost:8554/live/test?transport=tcp" \
+  --input "rtsp://localhost:8554/live/test?transport=tcp" \
+  --input "rtsp://localhost:8554/live/test?transport=tcp" \
+  --input "rtsp://localhost:8554/live/test?transport=tcp" \
+  --input "rtsp://localhost:8554/live/test?transport=tcp" \
+  --input "rtsp://localhost:8554/live/test?transport=tcp" \
+  --input "rtsp://localhost:8554/live/test?transport=tcp" \
+  --input "rtsp://localhost:8554/live/test?transport=tcp"

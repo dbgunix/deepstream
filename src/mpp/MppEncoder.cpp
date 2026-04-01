@@ -2,6 +2,7 @@
 #include "../common/Logger.h"
 #include "../common/AlignUtils.h"
 #include <cstring>
+#include <unistd.h>
 
 static constexpr const char *TAG = "MppEncoder";
 
@@ -41,9 +42,12 @@ MppEncoder::~MppEncoder() {
 }
 
 bool MppEncoder::init(const Config &cfg) {
-    width_  = cfg.output_width;
-    height_ = cfg.output_height;
-    fps_    = cfg.fps;
+    if (cfg.output_width > 0) {
+        width_  = cfg.output_width;
+        height_ = cfg.output_height;
+        fps_    = cfg.fps;
+    }
+    // 注意：如果是通过 encode -> init 调用的，此时 width_ 和 height_ 已经被探测到了。
 
     MPP_RET ret = mpp_create(&ctx_, &mpi_);
     if (ret != MPP_OK) {
@@ -76,8 +80,8 @@ bool MppEncoder::init(const Config &cfg) {
 }
 
 bool MppEncoder::configure_prep(const Config &cfg) {
-    int hor_stride = mpp_enc_hor_stride(cfg.output_width);
-    int ver_stride = mpp_enc_ver_stride(cfg.output_height);
+    int hor_stride = mpp_enc_hor_stride(width_);
+    int ver_stride = mpp_enc_ver_stride(height_);
 
     MppEncCfg enc_cfg = nullptr;
     mpp_enc_cfg_init(&enc_cfg);
@@ -85,8 +89,8 @@ bool MppEncoder::configure_prep(const Config &cfg) {
     // 获取当前配置
     mpi_->control(ctx_, MPP_ENC_GET_CFG, enc_cfg);
 
-    mpp_enc_cfg_set_s32(enc_cfg, "prep:width",      cfg.output_width);
-    mpp_enc_cfg_set_s32(enc_cfg, "prep:height",     cfg.output_height);
+    mpp_enc_cfg_set_s32(enc_cfg, "prep:width",      width_);
+    mpp_enc_cfg_set_s32(enc_cfg, "prep:height",     height_);
     mpp_enc_cfg_set_s32(enc_cfg, "prep:hor_stride", hor_stride);
     mpp_enc_cfg_set_s32(enc_cfg, "prep:ver_stride", ver_stride);
     mpp_enc_cfg_set_s32(enc_cfg, "prep:format",     MPP_FMT_YUV420SP);
@@ -105,7 +109,7 @@ bool MppEncoder::configure_prep(const Config &cfg) {
     ver_stride_ = ver_stride;
 
     LOG_DEBUG(TAG, "prep_cfg: %dx%d stride=%dx%d",
-              cfg.output_width, cfg.output_height, hor_stride, ver_stride);
+              width_, height_, hor_stride, ver_stride);
     return true;
 }
 
@@ -238,7 +242,9 @@ EncodedPacketPtr MppEncoder::encode(int dma_fd, int width, int height,
     auto encoded = std::make_shared<EncodedPacket>();
     encoded->data.assign(static_cast<uint8_t *>(data),
                           static_cast<uint8_t *>(data) + len);
-    encoded->pts          = pts;
+    
+    // 使用编码器输出包自带的 PTS（由硬件透传，能完美解决内容与时戳错位导致的晃动）
+    encoded->pts          = static_cast<uint32_t>(mpp_packet_get_pts(out_pkt));
     encoded->dts          = static_cast<uint32_t>(mpp_packet_get_dts(out_pkt));
     encoded->is_key_frame = key;
 

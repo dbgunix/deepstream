@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <map>
+#include <deque>
 
 /**
  * 输出管理器
@@ -111,9 +112,13 @@ private:
         FlowStats flow_snap;
 
         // ── 重排序缓存 ────────────────────────────────────────────────────────
+        uint64_t last_pts{0};                    // 上一帧推流的 PTS
+        uint64_t pts_offset{0};                  // 累计的 PTS 偏移量（用于平滑处理视频循环）
+        uint64_t last_raw_pts{0};                // 上一次收到的原始 PTS
         std::mutex reorder_mu;
         std::map<uint64_t, InferResultPtr> reorder_map;
         uint64_t next_seq{0};
+        std::deque<DmaBuf*> osd_history;         // 延迟释放显存队列（解决硬件读写竞争）
     };
     std::vector<std::unique_ptr<ChannelOutput>> channels_;
 

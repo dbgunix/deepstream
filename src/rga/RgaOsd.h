@@ -81,6 +81,7 @@ public:
                           const std::vector<FlowLineOverlay> &lines);
 
     void release(DmaBuf *buf);
+    bool isInited() const { return inited_; }
 
     static uint32_t class_color(int class_id);
 

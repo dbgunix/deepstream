@@ -174,7 +174,7 @@ bool RgaOsd::init(int width, int height, bool use_inplace) {
     use_inplace_ = use_inplace;
 
     if (!use_inplace_) {
-        if (!pool_.init(8, width, height, RK_FORMAT_YCbCr_420_SP)) {
+        if (!pool_.init(16, width, height, RK_FORMAT_YCbCr_420_SP)) {
             LOG_ERROR(TAG, "Failed to init OSD NV12 pool");
             return false;
         }

@@ -51,6 +51,8 @@ public:
                                 float scale, int pad_x, int pad_y,
                                 int orig_w, int orig_h);
 
+    static void load_labels(const std::string &path);
+
 private:
     // YOLOv5 三头解码（支持 float32 和 INT8 量化模式）
     static std::vector<DetectBox> decode_yolov5(
