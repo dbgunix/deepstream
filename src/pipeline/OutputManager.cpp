@@ -38,6 +38,34 @@ static std::vector<FlowCounter::Line> parse_count_lines(const std::string &s) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 解析 ROI 区域字符串 "x1,y1,x2,y2,x3,y3,...[;x1,y1,...]"
+// ─────────────────────────────────────────────────────────────────────────────
+static std::vector<FlowCounter::Region> parse_count_rois(const std::string &s) {
+  std::vector<FlowCounter::Region> result;
+  if (s.empty())
+    return result;
+  std::istringstream ss(s);
+  std::string token;
+  int idx = 0;
+  while (std::getline(ss, token, ';')) {
+    FlowCounter::Region r;
+    std::istringstream ts(token);
+    std::string val;
+    std::vector<float> nums;
+    while (std::getline(ts, val, ',')) {
+      nums.push_back(static_cast<float>(atof(val.c_str())));
+    }
+    if (nums.size() >= 6 && nums.size() % 2 == 0) {
+      for (size_t i = 0; i < nums.size(); i += 2)
+        r.vertices.push_back({nums[i], nums[i + 1]});
+      r.name = "R" + std::to_string(idx++);
+      result.push_back(r);
+    }
+  }
+  return result;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 将 ByteTrack STrack 转为 TrackedObject（过滤需要的类别）
 // ─────────────────────────────────────────────────────────────────────────────
 static std::vector<TrackedObject>
@@ -201,16 +229,28 @@ bool OutputManager::init(const Config &cfg, int num_channels,
         LOG_INFO(TAG, "ch%d ByteTracker enabled (fps=%d buf=%d)", i, cfg.fps,
                  cfg.track_buffer);
 
-        // ── FlowCounter 初始化（如有计数线，或全局计数）──────────────────
+        // ── FlowCounter 初始化（绊线 / ROI 区域 / 全局）────────────────
         ch->counter = std::make_unique<FlowCounter>();
+        bool has_lines = false, has_rois = false;
         if (i < static_cast<int>(cfg.count_lines.size()) &&
             !cfg.count_lines[i].empty()) {
           auto lines = parse_count_lines(cfg.count_lines[i]);
           for (auto &l : lines)
             ch->counter->add_line(l);
+          has_lines = !lines.empty();
           LOG_INFO(TAG, "ch%d FlowCounter: %d line(s)", i,
                    static_cast<int>(lines.size()));
-        } else {
+        }
+        if (i < static_cast<int>(cfg.count_rois.size()) &&
+            !cfg.count_rois[i].empty()) {
+          auto rois = parse_count_rois(cfg.count_rois[i]);
+          for (auto &r : rois)
+            ch->counter->add_region(r);
+          has_rois = !rois.empty();
+          LOG_INFO(TAG, "ch%d FlowCounter: %d ROI region(s)", i,
+                   static_cast<int>(rois.size()));
+        }
+        if (!has_lines && !has_rois) {
           LOG_INFO(TAG, "ch%d FlowCounter: global mode", i);
         }
         ch->counter->set_frame_size(cfg.output_width, cfg.output_height);
@@ -524,24 +564,31 @@ void OutputManager::encode_thread_fn(int channel_id) {
         }
       }
 
-      // 流量计数更新
+      // 流量计数更新（按 count_classes 过滤后再传入）
       if (ch.counter) {
-        ch.counter->update(tracks, fid);
+        std::vector<STrack> counted_tracks;
+        if (cfg_.count_classes.empty()) {
+          counted_tracks = tracks;
+        } else {
+          for (const auto &t : tracks) {
+            for (int c : cfg_.count_classes) {
+              if (t.label == c) { counted_tracks.push_back(t); break; }
+            }
+          }
+        }
+        ch.counter->update(counted_tracks, fid, frame->width, frame->height);
         int gc_interval = (ch.actual_fps > 0) ? ch.actual_fps : cfg_.fps;
         if (gc_interval > 0 && fid % gc_interval == 0)
           ch.counter->gc(fid);
       }
 
       // OSD：组合绘制（跟踪框 + 流量线 + 计数文字）
-      // 如果 ch.counter->line_defs() 为空，内部会自动进入全局模式绘制
       std::vector<RgaOsd::FlowLineOverlay> overlays;
       if (ch.counter) {
         auto ldefs = ch.counter->line_defs();
         auto lcnts = ch.counter->counts();
 
-        if (ldefs.empty() && !lcnts.empty()) {
-          // 全局模式：手动创建一个标记为全局的 overlay（x1=-1 触发
-          // draw_combined 的特殊逻辑）
+        if (ldefs.empty() && !ch.counter->has_regions() && !lcnts.empty()) {
           RgaOsd::FlowLineOverlay flo;
           flo.x1 = -1;
           flo.name = "Global";
@@ -549,7 +596,6 @@ void OutputManager::encode_thread_fn(int channel_id) {
           flo.total_out = lcnts[0].total_out;
           overlays.push_back(flo);
         } else {
-          // 线模式
           for (size_t li = 0; li < ldefs.size(); ++li) {
             RgaOsd::FlowLineOverlay flo;
             flo.x1 = ldefs[li].x1;
@@ -567,8 +613,35 @@ void OutputManager::encode_thread_fn(int channel_id) {
         }
       }
 
-      osd_buf = ch.osd.draw_combined(
-          frame, stracks_to_objs(tracks, cfg_.count_classes), overlays);
+      // 构建 ROI 区域 overlays
+      std::vector<RgaOsd::FlowRegionOverlay> region_overlays;
+      if (ch.counter && ch.counter->has_regions()) {
+        auto rdefs = ch.counter->region_defs();
+        auto rcnts = ch.counter->region_counts();
+        for (size_t ri = 0; ri < rdefs.size(); ++ri) {
+          RgaOsd::FlowRegionOverlay ro;
+          ro.vertices = rdefs[ri].vertices;
+          ro.name = rdefs[ri].name.empty() ? ("R" + std::to_string(ri))
+                                           : rdefs[ri].name;
+          if (ri < rcnts.size()) {
+            ro.total_in = rcnts[ri].total_in;
+            ro.total_out = rcnts[ri].total_out;
+            ro.current_inside = rcnts[ri].current_inside;
+          }
+          region_overlays.push_back(ro);
+        }
+      }
+
+      // 将穿越/进出方向同步到 TrackedObject（用于 OSD 着色）
+      auto tracked_objs = stracks_to_objs(tracks, cfg_.count_classes);
+      if (ch.counter) {
+        for (auto &o : tracked_objs) {
+          int dir = ch.counter->crossing_direction(o.track_id);
+          if (dir != 0) o.direction = dir;
+        }
+      }
+
+      osd_buf = ch.osd.draw_combined(frame, tracked_objs, overlays, region_overlays);
 
       // 更新流量快照（供 stats 线程读取）
       if (ch.counter) {
@@ -584,6 +657,19 @@ void OutputManager::encode_thread_fn(int channel_id) {
           for (auto &[cls, p] : lc.by_class)
             flc.by_class.push_back({cls, p});
           snap.lines.push_back(flc);
+        }
+        if (ch.counter->has_regions()) {
+          auto rcs = ch.counter->region_counts();
+          for (auto &rc : rcs) {
+            FlowRegionCount frc;
+            frc.region_name = rc.region_name;
+            frc.total_in = rc.total_in;
+            frc.total_out = rc.total_out;
+            frc.current_inside = rc.current_inside;
+            for (auto &[cls, p] : rc.by_class)
+              frc.by_class.push_back({cls, p});
+            snap.regions.push_back(frc);
+          }
         }
         std::lock_guard<std::mutex> lg(ch.flow_mu);
         ch.flow_snap = std::move(snap);

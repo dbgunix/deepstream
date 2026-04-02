@@ -128,10 +128,19 @@ struct FlowLineCount {
     std::vector<std::pair<int, std::pair<int,int>>> by_class;
 };
 
+struct FlowRegionCount {
+    std::string region_name;
+    int         total_in{0};
+    int         total_out{0};
+    int         current_inside{0};
+    std::vector<std::pair<int, std::pair<int,int>>> by_class;
+};
+
 struct FlowStats {
     int channel_id{0};
     std::vector<FlowLineCount> lines;
-    int active_tracks{0};  // 当前激活轨迹数
+    std::vector<FlowRegionCount> regions;
+    int active_tracks{0};
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -163,3 +172,4 @@ struct ChannelStats {
     // MERGE 模式       ：在 merge_thread_fn push 后，对每个参与合成的通道记录
     LatencyTracker e2e_latency;
 };
+

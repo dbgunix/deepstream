@@ -4,5 +4,22 @@ cmake --build build -j$(nproc) && \
   --infer-workers 18 \
   --count-classes 0 \
   --enable-tracking \
-  --count-line-ch0 "0.3,0.3,0.7,0.3;0.3,0.7,0.7,0.7;0.3,0.3,0.3,0.7;0.7,0.3,0.7,0.7" \
+  --input "rtsp://localhost:8554/live/test" \
+  --input "rtsp://localhost:8554/live/test" \
+  --input "rtsp://localhost:8554/live/test" \
+  --input "rtsp://localhost:8554/live/test" \
+  --input "rtsp://localhost:8554/live/test" \
+  --input "rtsp://localhost:8554/live/test" \
+  --input "rtsp://localhost:8554/live/test" \
+  --input "rtsp://localhost:8554/live/test" \
   --input "rtsp://localhost:8554/live/test"
+
+  #--count-roi-ch0 "0.2,0.2, 0.8,0.2, 0.8,0.8, 0.2,0.8" \
+  #--count-roi-ch1 "0.2,0.2, 0.8,0.2, 0.8,0.8, 0.2,0.8" \
+  #--count-roi-ch2 "0.2,0.2, 0.8,0.2, 0.8,0.8, 0.2,0.8" \
+  #--count-roi-ch3 "0.2,0.2, 0.8,0.2, 0.8,0.8, 0.2,0.8" \
+  #--count-roi-ch4 "0.2,0.2, 0.8,0.2, 0.8,0.8, 0.2,0.8" \
+  #--count-roi-ch5 "0.2,0.2, 0.8,0.2, 0.8,0.8, 0.2,0.8" \
+  #--count-roi-ch6 "0.2,0.2, 0.8,0.2, 0.8,0.8, 0.2,0.8" \
+  #--count-roi-ch7 "0.2,0.2, 0.8,0.2, 0.8,0.8, 0.2,0.8" \
+  #--count-roi-ch8 "0.2,0.2, 0.8,0.2, 0.8,0.8, 0.2,0.8" \

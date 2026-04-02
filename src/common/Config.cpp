@@ -46,6 +46,10 @@ static void print_usage(const char *prog) {
       "  --count-line-ch0 <l>   Counting line for ch0: x1,y1,x2,y2 (normalized "
       "0-1)\n"
       "  --count-line-ch1 <l>   Counting line for ch1 (same format)\n"
+      "  --count-roi-ch0 <r>    ROI region for ch0: x1,y1,x2,y2,...,xN,yN "
+      "(normalized 0-1, >=3 vertices)\n"
+      "                         Multiple regions separated by ';'\n"
+      "  --count-roi-ch1 <r>    ROI region for ch1 (same format)\n"
       "  --track-thresh <f>     Track init score threshold (default: 0.5)\n"
       "  --track-high-thresh <f> High-score detection threshold (default: "
       "0.6)\n"
@@ -222,7 +226,6 @@ bool Config::parse(int argc, char **argv) {
         tok = strtok(nullptr, ",");
       }
     } else if (strncmp(argv[i], "--count-line-ch", 15) == 0) {
-      // 解析 --count-line-chN <x1,y1,x2,y2>
       int ch = atoi(argv[i] + 15);
       const char *v = next();
       if (!v)
@@ -231,6 +234,16 @@ bool Config::parse(int argc, char **argv) {
         if (static_cast<int>(count_lines.size()) <= ch)
           count_lines.resize(ch + 1);
         count_lines[ch] = v;
+      }
+    } else if (strncmp(argv[i], "--count-roi-ch", 14) == 0) {
+      int ch = atoi(argv[i] + 14);
+      const char *v = next();
+      if (!v)
+        return false;
+      if (ch >= 0 && ch < 64) {
+        if (static_cast<int>(count_rois.size()) <= ch)
+          count_rois.resize(ch + 1);
+        count_rois[ch] = v;
       }
     } else if (strcmp(argv[i], "--track-thresh") == 0) {
       const char *v = next();
@@ -329,5 +342,10 @@ void Config::dump() const {
       if (!count_lines[i].empty())
         LOG_INFO("Config", "  Count line ch%d : %s", i, count_lines[i].c_str());
     }
+    for (int i = 0; i < static_cast<int>(count_rois.size()); i++) {
+      if (!count_rois[i].empty())
+        LOG_INFO("Config", "  Count ROI  ch%d : %s", i, count_rois[i].c_str());
+    }
   }
 }
+

@@ -7,57 +7,65 @@
 #include <atomic>
 
 /**
- * 虚拟线穿越计数器
+ * 流量计数器（绊线 + ROI 区域两种模式）
  *
- * 每个实例管理一条或多条虚拟线。虚拟线由归一化坐标 [0,1] 定义，
- * 在使用前通过 set_frame_size() 转换为实际像素坐标。
+ * 模式 1 — 绊线（Line Crossing）：
+ *   虚拟线由归一化坐标 [0,1] 定义，轨迹重心穿越线段时计 IN/OUT。
+ *   可通过交换线段两端点来反转 in/out 方向。
  *
- * 穿越方向：
- *   "正向"（in）  — 轨迹重心从线的左侧/上方穿过到右侧/下方
- *   "反向"（out） — 相反方向
+ * 模式 2 — ROI 区域（Region of Interest）：
+ *   多边形区域由归一化顶点序列定义，轨迹重心进入/离开区域时计 IN/OUT，
+ *   同时提供实时在区人数。使用射线法（Ray Casting）判断点在多边形内。
  *
- * 设计要点：
- *   - 仅在 STrack is_activated 且 tracklet_len > 1 时开始计数
- *   - 每条轨迹有防抖冷却（cooldown_frames），避免同一目标多次计数
- *   - 多类支持：按 label 分别计数
+ * 两种模式可同时启用。所有坐标统一在归一化 [0,1] 空间计算。
  */
 class FlowCounter {
 public:
-    // 虚拟线定义（归一化坐标）
+    // ── 绊线模式数据结构 ──────────────────────────────────────────────────────
     struct Line {
-        float x1{0}, y1{0}, x2{0}, y2{0};  // 归一化 [0,1]
-        std::string name;                   // 线名（用于日志）
+        float x1{0}, y1{0}, x2{0}, y2{0};
+        std::string name;
     };
 
-    // 计数快照（每条线、每类别的 in/out 计数）
     struct LineCount {
         std::string line_name;
         int         line_idx{0};
-        // label→{in, out}
         std::unordered_map<int, std::pair<int, int>> by_class;
         int total_in{0};
         int total_out{0};
     };
 
+    // ── ROI 区域模式数据结构 ──────────────────────────────────────────────────
+    struct Region {
+        std::vector<std::pair<float, float>> vertices;  // 归一化 [0,1] 顶点序列
+        std::string name;
+    };
+
+    struct RegionCount {
+        std::string region_name;
+        int region_idx{0};
+        std::unordered_map<int, std::pair<int, int>> by_class;
+        int total_in{0};
+        int total_out{0};
+        int current_inside{0};  // 实时在区人数
+    };
+
     // ── 初始化 ────────────────────────────────────────────────────────────────
     void add_line(const Line &line);
+    void add_region(const Region &region);
     void set_frame_size(int width, int height);
-
-    // 冷却帧数（同一 track_id 重复计数的最小间隔，默认 10 帧）
     void set_cooldown(int frames) { cooldown_ = frames; }
-
-    // 全局模式判定阈值：面积变化超过此比例才计入统计（默认 0.1 表示 10%）
     void set_perspective_threshold(float scale) { threshold_ = scale; }
 
-    // ── 更新（每帧推理后调用）────────────────────────────────────────────────
-    void update(const std::vector<STrack> &tracks, int frame_id);
+    // ── 更新（每帧调用）──────────────────────────────────────────────────────
+    void update(const std::vector<STrack> &tracks, int frame_id,
+                int track_w, int track_h);
 
     // ── 查询 ──────────────────────────────────────────────────────────────────
-    // 获取每条线的计数（累计，不重置）
-    // 如果没有线，会返回一个特殊的 "Global" 虚拟线计数
     std::vector<LineCount> counts() const;
+    std::vector<RegionCount> region_counts() const;
+    int crossing_direction(int track_id) const;
 
-    // 获取计数线的归一化坐标定义（顺序与 counts() 一一对应）
     std::vector<Line> line_defs() const {
         std::vector<Line> out;
         out.reserve(lines_.size());
@@ -65,50 +73,69 @@ public:
         return out;
     }
 
-    // 生成单行摘要字符串
+    std::vector<Region> region_defs() const {
+        std::vector<Region> out;
+        out.reserve(regions_.size());
+        for (const auto &rd : regions_) out.push_back(rd.def);
+        return out;
+    }
+
+    bool has_regions() const { return !regions_.empty(); }
+    bool has_lines()   const { return !lines_.empty(); }
+
     std::string summary(const std::vector<int> &class_ids = {}) const;
-
-    // 重置所有计数
     void reset_counts();
-
-    // 清理长期不见的轨迹历史，并在此处进行全局模式的离场统计
     void gc(int current_frame, int max_age = 300);
 
 private:
     int frame_width_{1920};
     int frame_height_{1080};
-    int cooldown_{10};       
-    float threshold_{0.1f};  // 面积/位移变化阈值
+    int cooldown_{10};
+    float threshold_{0.1f};
 
+    // ── 绊线数据 ──────────────────────────────────────────────────────────────
     struct LineData {
-        Line    def;
-        float   px1, py1, px2, py2;
+        Line def;
         std::unordered_map<int, std::pair<int,int>> cnt;
     };
     std::vector<LineData> lines_;
 
-    // 全局计数（当 lines_ 为空时使用）
-    // label → {in, out}
+    // ── ROI 区域数据 ──────────────────────────────────────────────────────────
+    struct RegionData {
+        Region def;
+        std::unordered_map<int, std::pair<int,int>> cnt;  // label → {in, out}
+    };
+    std::vector<RegionData> regions_;
+    std::vector<int> region_active_inside_;  // 每帧更新：当帧活跃且在区内的轨迹数
+
+    // ── 全局计数 ──────────────────────────────────────────────────────────────
     std::unordered_map<int, std::pair<int,int>> global_cnt_;
 
+    // ── 轨迹历史 ──────────────────────────────────────────────────────────────
     struct TrackHistory {
-        // 射线模式使用
-        std::vector<float> last_sign;  
+        // 绊线模式
+        std::vector<float> last_sign;
         int last_counted_frame{-1000};
+        int last_direction{0};         // 1=IN, -1=OUT, 0=无
 
-        // 全局模式使用
+        // ROI 区域模式
+        std::vector<bool> was_inside;  // per-region 上一帧是否在区域内
+
+        // 全局模式
         float first_area{0};
         float last_area{0};
         float first_y{0};
         float last_y{0};
         int   label{-1};
-        bool  counted{false}; // for global mode instantaneous counting
+        bool  counted{false};
 
         int last_seen_frame{0};
     };
     std::unordered_map<int, TrackHistory> history_;
 
-    // 计算点 (px,py) 相对线段 (lx1,ly1)→(lx2,ly2) 的叉积符号
     static float cross_sign(float px, float py,
                              float lx1, float ly1, float lx2, float ly2);
+    static bool point_in_polygon(float px, float py,
+                                  const std::vector<std::pair<float,float>> &verts);
 };
+

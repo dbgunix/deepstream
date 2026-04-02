@@ -445,7 +445,8 @@ DmaBuf *RgaOsd::draw_tracked(const DecodedFramePtr &frame,
 
 DmaBuf *RgaOsd::draw_combined(const DecodedFramePtr &frame,
                                const std::vector<TrackedObject> &tracks,
-                               const std::vector<FlowLineOverlay> &lines) {
+                               const std::vector<FlowLineOverlay> &lines,
+                               const std::vector<FlowRegionOverlay> &regions) {
     if (!inited_ || !frame || frame->dma_fd < 0) return nullptr;
 
     const int src_w = frame->width;
@@ -559,12 +560,49 @@ DmaBuf *RgaOsd::draw_combined(const DecodedFramePtr &frame,
             }
         }
 
-        // D. 累计计数叠加
+        // C2. 绘制 ROI 区域多边形（青色边框）
+        static constexpr uint8_t kCyanY  = 170;
+        static constexpr uint8_t kCyanCb = 166;
+        static constexpr uint8_t kCyanCr = 16;
+        for (const auto &rg : regions) {
+            int n = static_cast<int>(rg.vertices.size());
+            if (n < 3) continue;
+            for (int i = 0; i < n; i++) {
+                int j = (i + 1) % n;
+                int px0 = static_cast<int>(rg.vertices[i].first  * dst_w);
+                int py0 = static_cast<int>(rg.vertices[i].second * dst_h);
+                int px1 = static_cast<int>(rg.vertices[j].first  * dst_w);
+                int py1 = static_cast<int>(rg.vertices[j].second * dst_h);
+                draw_thick_line_nv12(y_plane, dst_hs, dst_vs, dst_w, dst_h,
+                                     px0, py0, px1, py1, 2, kCyanY, kCyanCb, kCyanCr);
+            }
+            if (!rg.name.empty()) {
+                float cx = 0, cy = 0;
+                for (auto &v : rg.vertices) { cx += v.first; cy += v.second; }
+                cx /= n; cy /= n;
+                int text_scale = 3;
+                int mx = static_cast<int>(cx * dst_w);
+                int my = static_cast<int>(cy * dst_h) - kFontH * text_scale / 2;
+                draw_text_mapped(y_plane, dst_hs, dst_h, mx, my,
+                                 rg.name.c_str(), 235, 16, text_scale);
+            }
+        }
+
+        // D. 累计计数叠加（左上角）
         int tx = 20, ty = 20;
         for (const auto &fl : lines) {
             char buf[64];
-            snprintf(buf, sizeof(buf), "[%s] IN:%-d OUT:%-d", 
+            snprintf(buf, sizeof(buf), "[%s] IN:%-d OUT:%-d",
                      fl.name.empty() ? "Total" : fl.name.c_str(), fl.total_in, fl.total_out);
+            int text_scale = 3;
+            draw_text_mapped(y_plane, dst_hs, dst_h, tx, ty, buf, 235, 16, text_scale);
+            ty += (kFontH + 4) * text_scale;
+        }
+        for (const auto &rg : regions) {
+            char buf[96];
+            snprintf(buf, sizeof(buf), "[%s] IN:%-d OUT:%-d NOW:%d",
+                     rg.name.empty() ? "ROI" : rg.name.c_str(),
+                     rg.total_in, rg.total_out, rg.current_inside);
             int text_scale = 3;
             draw_text_mapped(y_plane, dst_hs, dst_h, tx, ty, buf, 235, 16, text_scale);
             ty += (kFontH + 4) * text_scale;
@@ -661,3 +699,4 @@ void RgaOsd::draw_text_mapped(uint8_t *y_plane, int hor_stride, int frame_h,
 }
 
 // draw_flow_lines 已整合进 draw_combined，此处不再独立实现
+

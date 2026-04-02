@@ -95,7 +95,12 @@ struct Config {
   // 每通道虚拟计数线，格式："x1,y1,x2,y2[;x1,y1,x2,y2...]"（归一化 0-1 坐标）
   // 通过 --count-line-ch0 / --count-line-ch1 ... 指定
   // 示例：--count-line-ch0 "0.5,0.0,0.5,1.0"  (垂直线 x=50%)
-  std::vector<std::string> count_lines; // 下标 = 通道号，空字符串=该通道不计数
+  std::vector<std::string> count_lines;
+
+  // 每通道 ROI 区域，格式："x1,y1,x2,y2,x3,y3,...[;x1,y1,...]"（归一化顶点序列，至少 3 个顶点）
+  // 通过 --count-roi-ch0 / --count-roi-ch1 ... 指定
+  // 示例：--count-roi-ch0 "0.2,0.2,0.8,0.2,0.8,0.8,0.2,0.8"  (矩形区域)
+  std::vector<std::string> count_rois;
 
   // ByteTrack 参数（为了兼顾轻量级模型的置信度，并且发挥高低分关联的威力）
   float track_high_thresh =
@@ -118,3 +123,4 @@ struct Config {
   // 便捷访问第一个输入 URL（兼容旧代码）
   const std::string &input_url() const { return input_urls[0]; }
 };
+

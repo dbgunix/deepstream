@@ -216,6 +216,15 @@ struct MultiStreamPipeline::WindowData {
             std::vector<ClassCount> by_class;
         };
         std::vector<FlowLine> flow_lines;
+        struct FlowRegion {
+            std::string name;
+            int in_window{0};
+            int out_window{0};
+            int in_total{0};
+            int out_total{0};
+            int current_inside{0};
+        };
+        std::vector<FlowRegion> flow_regions;
     };
     std::vector<OutChInfo> out_channels;
 
@@ -651,6 +660,32 @@ void MultiStreamPipeline::report_window(double elapsed_sec) {
                     }
                     oci.flow_lines.push_back(fl);
                 }
+
+                // ROI 区域计数
+                for (const auto &rc : fs_ptr->regions) {
+                    WindowData::OutChInfo::FlowRegion fr;
+                    fr.name = rc.region_name;
+                    fr.in_total = rc.total_in;
+                    fr.out_total = rc.total_out;
+                    fr.current_inside = rc.current_inside;
+
+                    int prev_in_total = 0, prev_out_total = 0;
+                    if (prev_fs) {
+                        for (const auto &pr : prev_fs->regions)
+                            if (pr.region_name == rc.region_name) {
+                                prev_in_total = pr.total_in;
+                                prev_out_total = pr.total_out;
+                                break;
+                            }
+                    }
+                    fr.in_window = rc.total_in - prev_in_total;
+                    fr.out_window = rc.total_out - prev_out_total;
+
+                    LOG_INFO(STAG, "  │         ROI %s  window[in=%d out=%d]  total[in=%d out=%d]  now=%d",
+                             fr.name.c_str(), fr.in_window, fr.out_window,
+                             fr.in_total, fr.out_total, fr.current_inside);
+                    oci.flow_regions.push_back(fr);
+                }
             }
             wd.out_channels.push_back(oci);
         }
@@ -868,6 +903,21 @@ void MultiStreamPipeline::write_json_file(const WindowData &d) const {
                     j.end_obj(); // line
                 }
                 j.pop(); // lines
+                j.push_arr("regions");
+                for (const auto &fr : oc.flow_regions) {
+                    j.begin_obj().kv("name", fr.name);
+                    j.push_obj("window")
+                      .kv("in",  fr.in_window)
+                      .kv("out", fr.out_window);
+                    j.pop(); // window
+                    j.push_obj("total")
+                      .kv("in",  fr.in_total)
+                      .kv("out", fr.out_total);
+                    j.pop(); // total
+                    j.kv("current_inside", fr.current_inside);
+                    j.end_obj(); // region
+                }
+                j.pop(); // regions
                 j.pop(); // flow
             }
             j.end_obj(); // channel
@@ -906,3 +956,4 @@ void MultiStreamPipeline::write_json_file(const WindowData &d) const {
     f.close();
     LOG_INFO(STAG, "Stats written → %s", path.c_str());
 }
+

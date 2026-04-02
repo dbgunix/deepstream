@@ -67,18 +67,31 @@ public:
     };
 
     /**
-     * 组合绘制：跟踪框 + 流量计数线 + 统计文字
+     * ROI 区域叠加层（多边形 + 计数）
+     */
+    struct FlowRegionOverlay {
+        std::vector<std::pair<float, float>> vertices;  // 归一化 [0,1] 顶点序列
+        std::string name;
+        int total_in{0};
+        int total_out{0};
+        int current_inside{0};  // 实时在区人数
+    };
+
+    /**
+     * 组合绘制：跟踪框 + 流量计数线 + ROI 区域 + 统计文字
      * 一次性完成所有绘制任务，最小化 RGA 提交次数和内存映射开销。
      * 支持 1080p@60fps 等高负载场景。
      *
      * @param frame     原始解码帧
      * @param tracks    跟踪目标
      * @param lines     计数线（可以为空）
+     * @param regions   ROI 区域（可以为空，默认 {}）
      * @return 绘制后的 DmaBuf 指针（若 use_inplace=false 则返回新 buffer）
      */
     DmaBuf *draw_combined(const DecodedFramePtr &frame,
                           const std::vector<TrackedObject> &tracks,
-                          const std::vector<FlowLineOverlay> &lines);
+                          const std::vector<FlowLineOverlay> &lines,
+                          const std::vector<FlowRegionOverlay> &regions = {});
 
     void release(DmaBuf *buf);
     bool isInited() const { return inited_; }
@@ -125,3 +138,4 @@ private:
     DmaBufPool  pool_;
     bool        inited_{false};
 };
+

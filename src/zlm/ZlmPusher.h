@@ -28,12 +28,14 @@ public:
     ZlmPusher(const ZlmPusher &) = delete;
     ZlmPusher &operator=(const ZlmPusher &) = delete;
 
+    // stream_name 若非空则覆盖cfg.output_stream(多路独立模式使用)
     bool start(const Config &cfg, const std::string &stream_name = "");
     void stop();
 
     // fps 自动检测后重建 media source，使流元数据与实际帧率一致
     bool update_fps(int new_fps);
 
+    // 注入一帧编码数据（在编码线程中调用，线程安全）
     void push(const EncodedPacket &pkt);
     void push(EncodedPacketPtr pkt);
 
