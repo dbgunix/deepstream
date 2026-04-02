@@ -63,8 +63,8 @@ void MppDecoder::destroy() {
     inited_ = false;
 }
 
-bool MppDecoder::send(const NaluPacket &pkt) {
-    if (!inited_ || pkt.data.empty()) return false;
+MppSendResult MppDecoder::send(const NaluPacket &pkt) {
+    if (!inited_ || pkt.data.empty()) return MppSendResult::Error;
 
     MppPacket mpp_pkt = nullptr;
     mpp_packet_init(&mpp_pkt,
@@ -76,11 +76,12 @@ bool MppDecoder::send(const NaluPacket &pkt) {
     MPP_RET ret = mpi_->decode_put_packet(ctx_, mpp_pkt);
     mpp_packet_deinit(&mpp_pkt);
 
-    if (ret != MPP_OK && ret != MPP_ERR_BUFFER_FULL) {
-        LOG_WARN(TAG, "decode_put_packet failed: %d", ret);
-        return false;
-    }
-    return true;
+    if (ret == MPP_OK) return MppSendResult::Ok;
+    if (ret == MPP_ERR_BUFFER_FULL) return MppSendResult::BufferFull;
+
+    LOG_WARN(TAG, "ch%d decode_put_packet error: %d (key=%d size=%zu)",
+             channel_id_, ret, pkt.is_key_frame ? 1 : 0, pkt.data.size());
+    return MppSendResult::Error;
 }
 
 DecodedFramePtr MppDecoder::recv() {
@@ -141,6 +142,14 @@ DecodedFramePtr MppDecoder::recv() {
     frame->seq        = seq_.fetch_add(1, std::memory_order_relaxed);
     frame->channel_id = channel_id_;
 
+    // 诊断：检测 MPP 输出帧 PTS 是否单调递增
+    if (last_out_pts_ > 0 && frame->pts < last_out_pts_ && frame->pts + 1000 < last_out_pts_) {
+        LOG_WARN(TAG, "ch%d PTS non-monotonic! seq=%llu pts=%u last_pts=%u (delta=%d)",
+                 channel_id_, (unsigned long long)frame->seq, frame->pts,
+                 last_out_pts_, (int)frame->pts - (int)last_out_pts_);
+    }
+    last_out_pts_ = frame->pts;
+
     // 设置清理回调：当 shared_ptr 析构时执行 mpp_frame_deinit，
     // 从而将 DMA-BUF 归还给 MPP 缓冲池。
     // 注意：只有在所有 RGA/RKNN 操作完成后 DecodedFrame 才能析构！
@@ -153,3 +162,4 @@ DecodedFramePtr MppDecoder::recv() {
     decode_count_.fetch_add(1, std::memory_order_relaxed);
     return frame;
 }
+

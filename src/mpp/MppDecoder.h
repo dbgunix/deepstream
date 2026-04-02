@@ -9,6 +9,8 @@
 #include <rockchip/mpp_frame.h>
 #include <rockchip/mpp_packet.h>
 
+enum class MppSendResult { Ok, BufferFull, Error };
+
 /**
  * MPP 硬件 H.264 解码器（每路输入流独立一个实例）
  *
@@ -27,14 +29,13 @@ public:
     MppDecoder(const MppDecoder &) = delete;
     MppDecoder &operator=(const MppDecoder &) = delete;
 
-    // 设置通道号（需在 init 前调用）
     void set_channel_id(int id);
 
     bool init(const Config &cfg);
     void destroy();
 
-    // 送入 H.264 NALU 包
-    bool send(const NaluPacket &pkt);
+    // 单次尝试送入 NALU。BufferFull 需调用方 drain recv() 后重试。
+    MppSendResult send(const NaluPacket &pkt);
 
     // 尝试取出解码帧（非阻塞，无帧时返回 nullptr）
     DecodedFramePtr recv();
@@ -53,5 +54,7 @@ private:
     std::atomic<uint64_t> decode_count_{0};
     std::atomic<uint64_t> seq_{0};
 
+    uint32_t last_out_pts_{0};  // PTS 单调性检测
     bool inited_{false};
 };
+

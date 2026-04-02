@@ -61,6 +61,7 @@ public:
 
 private:
     void decode_thread_fn();
+    void drain_decoded_frames(uint64_t t_ref = 0);
     void on_nalu(NaluPacket pkt);
     void on_pull_status(bool ok, const std::string &msg);
 
@@ -82,3 +83,4 @@ private:
 
     ChannelStats stats_;
 };
+

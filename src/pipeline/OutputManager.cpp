@@ -575,6 +575,9 @@ void OutputManager::encode_thread_fn(int channel_id) {
 
     // 基础单调性兜底（应对极小的时戳乱序）
     if (ch.last_pts > 0 && cur_pts <= ch.last_pts) {
+        LOG_WARN("OutputManager", "ch%d PTS fixup: raw_pts=%llu cur_pts=%llu <= last_pts=%llu, forcing +1",
+                 channel_id, (unsigned long long)raw_pts,
+                 (unsigned long long)cur_pts, (unsigned long long)ch.last_pts);
         cur_pts = ch.last_pts + 1;
     }
     ch.last_pts = cur_pts;
@@ -657,3 +660,4 @@ OutputManager::MergeOutSnap OutputManager::snapshot_merge_output() {
   }
   return s;
 }
+

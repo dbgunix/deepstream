@@ -1,6 +1,7 @@
 #include "StreamChannel.h"
 #include "../common/Logger.h"
 #include "../common/StatsCollector.h"
+#include <unistd.h>
 
 static constexpr const char *TAG = "StreamChannel";
 
@@ -69,13 +70,14 @@ void StreamChannel::on_nalu(NaluPacket pkt) {
     pkt.channel_id = channel_id_;
     stats_.pull_frames.fetch_add(1, std::memory_order_relaxed);
 
+    bool is_key = pkt.is_key_frame;
     bool ok = decode_queue_.push_or_drop(std::move(pkt));
     if (!ok) {
         uint64_t tot = stats_.dropped_decode.fetch_add(1, std::memory_order_relaxed) + 1;
-        LOG_DEBUG(TAG, "ch%d NALU dropped: decode_queue full (depth=%zu/cap=%zu total_drop=%llu)",
-                  channel_id_,
-                  decode_queue_.size(), decode_queue_.max_size(),
-                  static_cast<unsigned long long>(tot));
+        LOG_WARN(TAG, "ch%d NALU dropped: decode_queue full (%zu/%zu) total_drop=%llu key=%d",
+                 channel_id_,
+                 decode_queue_.size(), decode_queue_.max_size(),
+                 static_cast<unsigned long long>(tot), is_key ? 1 : 0);
     }
 }
 
@@ -88,39 +90,72 @@ void StreamChannel::on_pull_status(bool ok, const std::string &msg) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 解码线程：送入 NALU → 接收解码帧 → 回调给 InferWorkerPool
+//
+// 核心设计：drain-before-send 模式
+//   每次 send 之前先调 recv() 把 MPP 已解码的帧全部取出，
+//   防止 MPP 输出缓冲积压 → 解码器停滞 → 输入缓冲满 → BUFFER_FULL。
+//   pop_wait 超时设置为 10ms（而非 100ms），确保空闲时也能频繁 drain。
 // ─────────────────────────────────────────────────────────────────────────────
 
 void StreamChannel::decode_thread_fn() {
     LOG_INFO(TAG, "ch%d decode thread running", channel_id_);
 
+    uint64_t t_last_send = now_us();
+
     while (running_.load()) {
-        auto pkt_opt = decode_queue_.pop_wait(100 /*ms*/);
+        // ① 每轮先把 MPP 已解码的帧全部取出（核心：不让输出帧积压）
+        drain_decoded_frames(t_last_send);
+
+        // ② 短超时取 NALU，保证即使没有新包也能快速回到 ① drain
+        auto pkt_opt = decode_queue_.pop_wait(10 /*ms*/);
         if (!pkt_opt) continue;
 
-        // 记录送入 MPP 的时间，用于计算 send→recv 延迟
-        // MPP 存在流水线延迟，此时间包含驱动调度 + 解码硬件耗时的代理指标
-        const uint64_t t_send = now_us();
+        t_last_send = now_us();
 
-        if (!decoder_.send(*pkt_opt)) continue;
+        // ③ 尝试 send，BufferFull 时 drain + 短等待 + 重试
+        bool sent = false;
+        constexpr int kMaxRetries = 200; // 200 * (drain + 1ms) ≈ 200ms 上限
 
-        // MPP 解码有流水线延迟，需循环接收直到没有输出帧
-        while (running_.load()) {
-            DecodedFramePtr frame = decoder_.recv();
-            if (!frame) break;
-
-            // E2E 基准时间戳：此帧从 MPP 出来的精确时刻，后续所有阶段用它计算全链路延迟
-            const uint64_t t_now = now_us();
-            frame->decode_done_us = t_now;
-
-            // 解码阶段延迟（send → recv，含 MPP 驱动调度和流水线）
-            stats_.decode_latency.record(t_now - t_send);
-            stats_.decode_frames.fetch_add(1, std::memory_order_relaxed);
-
-            if (on_frame_) {
-                on_frame_(std::move(frame));
+        for (int retry = 0; retry < kMaxRetries && running_.load(); ++retry) {
+            auto result = decoder_.send(*pkt_opt);
+            if (result == MppSendResult::Ok) {
+                sent = true;
+                break;
             }
+            if (result == MppSendResult::Error) break;
+
+            // BufferFull: 先 drain 输出以释放 MPP 缓冲，再短暂让出 CPU
+            drain_decoded_frames(t_last_send);
+            usleep(1000);
         }
+
+        if (!sent) {
+            stats_.dropped_decode.fetch_add(1, std::memory_order_relaxed);
+            LOG_WARN(TAG, "ch%d NALU send failed after retries: key=%d pts=%u size=%zu",
+                     channel_id_, pkt_opt->is_key_frame ? 1 : 0,
+                     pkt_opt->pts, pkt_opt->data.size());
+        }
+
+        // ④ send 后立即 drain（刚送入的包可能瞬间解码完毕）
+        drain_decoded_frames(t_last_send);
     }
 
     LOG_INFO(TAG, "ch%d decode thread exited", channel_id_);
 }
+
+void StreamChannel::drain_decoded_frames(uint64_t t_ref) {
+    while (running_.load()) {
+        DecodedFramePtr frame = decoder_.recv();
+        if (!frame) break;
+
+        const uint64_t t_now = now_us();
+        frame->decode_done_us = t_now;
+
+        if (t_ref > 0)
+            stats_.decode_latency.record(t_now - t_ref);
+        stats_.decode_frames.fetch_add(1, std::memory_order_relaxed);
+
+        if (on_frame_) on_frame_(std::move(frame));
+    }
+}
+

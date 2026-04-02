@@ -1,23 +1,19 @@
 #pragma once
 
-#include <atomic>
 #include <array>
 #include <optional>
 #include <condition_variable>
 #include <mutex>
 #include <chrono>
-#include <cassert>
 
 /**
- * 固定容量的单生产者-单消费者无锁环形队列（SPSC Lock-Free Ring Buffer）
+ * 固定容量的环形队列（互斥锁保护，生产者-消费者安全）
  *
  * 设计要点：
  *  - Capacity 必须为 2 的幂，用位与替代取模运算
- *  - head_（消费者更新）和 tail_（生产者更新）各占一条 Cache Line，避免 False Sharing
  *  - push_or_drop：满队列时丢弃最旧帧（保证实时性，不阻塞生产者）
  *  - pop_wait：消费者阻塞等待，避免 CPU 空转
- *
- * 对于多生产者或多消费者场景，外部加锁后使用即可。
+ *  - push/pop 共享同一把 mutex，保证 buf_ 访问不存在数据竞争
  */
 template <typename T, size_t Capacity>
 class RingBuffer {
@@ -26,7 +22,7 @@ class RingBuffer {
     static constexpr size_t MASK = Capacity - 1;
 
 public:
-    RingBuffer() : head_(0), tail_(0) {}
+    RingBuffer() = default;
 
     // ── 生产者接口 ─────────────────────────────────────────────────────────
 
@@ -35,19 +31,18 @@ public:
      * @return true 表示直接入队；false 表示丢弃了一帧后才入队
      */
     bool push_or_drop(T &&item) {
-        const size_t tail = tail_.load(std::memory_order_relaxed);
-        const size_t head = head_.load(std::memory_order_acquire);
         bool dropped = false;
-
-        if (tail - head >= Capacity) {
-            // 队列已满：丢弃最旧的头部帧
-            head_.fetch_add(1, std::memory_order_release);
-            dropped = true;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (count_ >= Capacity) {
+                head_ = (head_ + 1) & MASK;
+                count_--;
+                dropped = true;
+            }
+            buf_[tail_] = std::move(item);
+            tail_ = (tail_ + 1) & MASK;
+            count_++;
         }
-
-        buf_[tail & MASK] = std::move(item);
-        tail_.fetch_add(1, std::memory_order_release);
-
         cv_.notify_one();
         return !dropped;
     }
@@ -64,12 +59,11 @@ public:
      * @return std::nullopt 表示队列为空
      */
     std::optional<T> try_pop() {
-        const size_t head = head_.load(std::memory_order_relaxed);
-        if (head == tail_.load(std::memory_order_acquire))
-            return std::nullopt;
-
-        T item = std::move(buf_[head & MASK]);
-        head_.fetch_add(1, std::memory_order_release);
+        std::lock_guard<std::mutex> lk(mu_);
+        if (count_ == 0) return std::nullopt;
+        T item = std::move(buf_[head_]);
+        head_ = (head_ + 1) & MASK;
+        count_--;
         return item;
     }
 
@@ -79,11 +73,7 @@ public:
      */
     std::optional<T> pop_wait(uint32_t timeout_ms = 0) {
         std::unique_lock<std::mutex> lk(mu_);
-        auto pred = [this] {
-            return head_.load(std::memory_order_relaxed)
-                   != tail_.load(std::memory_order_acquire)
-                   || stop_;
-        };
+        auto pred = [this] { return count_ > 0 || stop_; };
 
         if (timeout_ms > 0) {
             if (!cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms), pred))
@@ -92,28 +82,25 @@ public:
             cv_.wait(lk, pred);
         }
 
-        if (stop_ && head_.load(std::memory_order_relaxed)
-                      == tail_.load(std::memory_order_acquire))
-            return std::nullopt;
+        if (stop_ && count_ == 0) return std::nullopt;
 
-        const size_t head = head_.load(std::memory_order_relaxed);
-        T item = std::move(buf_[head & MASK]);
-        head_.fetch_add(1, std::memory_order_release);
+        T item = std::move(buf_[head_]);
+        head_ = (head_ + 1) & MASK;
+        count_--;
         return item;
     }
 
     // ── 状态查询 ───────────────────────────────────────────────────────────
 
     size_t size() const {
-        return tail_.load(std::memory_order_acquire)
-               - head_.load(std::memory_order_acquire);
+        std::lock_guard<std::mutex> lk(mu_);
+        return count_;
     }
 
     bool   empty()    const { return size() == 0; }
     bool   full()     const { return size() >= Capacity; }
     size_t max_size() const { return Capacity; }
 
-    // 通知所有等待中的消费者退出（用于程序关闭）
     void notify_stop() {
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -123,12 +110,13 @@ public:
     }
 
 private:
-    alignas(64) std::atomic<size_t> head_;
-    alignas(64) std::atomic<size_t> tail_;
-
     std::array<T, Capacity> buf_;
+    size_t head_{0};
+    size_t tail_{0};
+    size_t count_{0};
 
-    std::mutex              mu_;
+    mutable std::mutex      mu_;
     std::condition_variable cv_;
     bool                    stop_{false};
 };
+
