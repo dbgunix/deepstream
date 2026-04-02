@@ -454,6 +454,51 @@ void OutputManager::encode_thread_fn(int channel_id) {
         }
     }
 
+    // ── fps 自动检测（前几帧通过 PTS 间隔推算实际帧率）───────────────────
+    if (!ch.fps_detected) {
+        if (ch.detect_frame_count > 0) {
+            int64_t delta = static_cast<int64_t>(frame->pts)
+                          - static_cast<int64_t>(ch.prev_detect_pts);
+            if (delta > 10 && delta < 500) {
+                ch.detect_pts_sum += static_cast<uint64_t>(delta);
+                ch.detect_valid_count++;
+            }
+        }
+        ch.prev_detect_pts = frame->pts;
+        ch.detect_frame_count++;
+
+        if (ch.detect_valid_count >= 5) {
+            uint32_t avg_interval = static_cast<uint32_t>(
+                ch.detect_pts_sum / ch.detect_valid_count);
+            int detected = (avg_interval > 0)
+                ? static_cast<int>((1000 + avg_interval / 2) / avg_interval)
+                : cfg_.fps;
+            detected = std::max(1, std::min(120, detected));
+
+            ch.actual_fps = detected;
+            ch.fps_detected = true;
+
+            if (detected != cfg_.fps) {
+                LOG_INFO(TAG, "ch%d: auto-detected fps=%d (PTS interval=%ums, cfg=%d), reconfiguring pipeline",
+                         channel_id, detected, avg_interval, cfg_.fps);
+                ch.encoder.reconfigure_fps(detected);
+                ch.pusher.update_fps(detected);
+                if (ch.tracker)
+                    ch.tracker->reconfigure_fps(detected);
+                if (ch.counter)
+                    ch.counter->set_cooldown(detected / 2);
+            } else {
+                LOG_INFO(TAG, "ch%d: detected fps=%d matches cfg", channel_id, detected);
+            }
+        }
+        if (ch.detect_frame_count >= 30 && !ch.fps_detected) {
+            ch.fps_detected = true;
+            ch.actual_fps = cfg_.fps;
+            LOG_WARN(TAG, "ch%d: fps detection failed after %d frames, using cfg.fps=%d",
+                     channel_id, ch.detect_frame_count, cfg_.fps);
+        }
+    }
+
     ch.frame_id_seq++;
     const int fid = ch.frame_id_seq;
 
@@ -482,8 +527,8 @@ void OutputManager::encode_thread_fn(int channel_id) {
       // 流量计数更新
       if (ch.counter) {
         ch.counter->update(tracks, fid);
-        // 每 cfg_.fps 帧做一次历史 GC（约每秒一次）
-        if (cfg_.fps > 0 && fid % cfg_.fps == 0)
+        int gc_interval = (ch.actual_fps > 0) ? ch.actual_fps : cfg_.fps;
+        if (gc_interval > 0 && fid % gc_interval == 0)
           ch.counter->gc(fid);
       }
 
@@ -561,10 +606,11 @@ void OutputManager::encode_thread_fn(int channel_id) {
 
     // ── PTS 偏移补偿保护（解决视频循环播放衔接处的晃动） ────────────────────────
     uint64_t raw_pts = frame->pts;
+    int effective_fps = (ch.actual_fps > 0) ? ch.actual_fps : cfg_.fps;
     
     // 如果原始时戳大幅下降（>1秒），判定为视频循环衔接点
     if (ch.last_raw_pts > 0 && raw_pts + 1000 < ch.last_raw_pts) {
-        uint32_t interval = 1000u / static_cast<uint32_t>(cfg_.fps);
+        uint32_t interval = 1000u / static_cast<uint32_t>(effective_fps);
         ch.pts_offset = ch.last_pts + interval - raw_pts;
         LOG_INFO("OutputManager", "ch%d: Video loop detected, applying offset compensation (new offset: %llu)",
                  channel_id, (unsigned long long)ch.pts_offset);

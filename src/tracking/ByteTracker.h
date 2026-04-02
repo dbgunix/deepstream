@@ -29,6 +29,9 @@ public:
                          float high_thresh  = 0.6f,
                          float match_thresh = 0.8f);
 
+    // fps 变更后更新丢失轨迹存活时长
+    void reconfigure_fps(int new_fps);
+
     /**
      * 主更新函数：输入本帧检测结果，返回当前所有激活轨迹。
      *
@@ -62,6 +65,7 @@ private:
     static constexpr int   kMaxRemovedTracks     = 500;  // removed 列表最大长度
     static constexpr int   kRemovedPruneCount    = 100;  // 超限时修剪掉的条数
     int   max_time_lost_;  // = fps * track_buffer / 30
+    int   track_buffer_;
     int   frame_id_;
 
     byte_kalman::KalmanFilter kf_;  // 共享的（无状态）KF 参数对象
@@ -116,3 +120,4 @@ private:
         return res;
     }
 };
+

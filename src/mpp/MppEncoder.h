@@ -41,6 +41,10 @@ public:
                              int hor_stride, int ver_stride,
                              uint32_t pts);
 
+    // 运行时重配 fps（更新码控 + SPS VUI timing），用于 fps 自动检测后修正
+    bool reconfigure_fps(int new_fps);
+
+    int  current_fps() const { return fps_; }
     uint64_t encoded_frames() const { return encode_count_.load(); }
 
 private:
@@ -60,3 +64,4 @@ private:
     std::atomic<uint64_t> encode_count_{0};
     bool inited_{false};
 };
+

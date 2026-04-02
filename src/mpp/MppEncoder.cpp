@@ -166,6 +166,31 @@ void MppEncoder::destroy() {
     inited_ = false;
 }
 
+bool MppEncoder::reconfigure_fps(int new_fps) {
+    if (!inited_ || new_fps <= 0 || new_fps == fps_) return false;
+
+    MppEncCfg enc_cfg = nullptr;
+    mpp_enc_cfg_init(&enc_cfg);
+    mpi_->control(ctx_, MPP_ENC_GET_CFG, enc_cfg);
+
+    mpp_enc_cfg_set_s32(enc_cfg, "rc:fps_in_num",  new_fps);
+    mpp_enc_cfg_set_s32(enc_cfg, "rc:fps_in_den",  1);
+    mpp_enc_cfg_set_s32(enc_cfg, "rc:fps_out_num", new_fps);
+    mpp_enc_cfg_set_s32(enc_cfg, "rc:fps_out_den", 1);
+    mpp_enc_cfg_set_s32(enc_cfg, "rc:change",      MPP_ENC_RC_CFG_CHANGE_ALL);
+
+    MPP_RET ret = mpi_->control(ctx_, MPP_ENC_SET_CFG, enc_cfg);
+    mpp_enc_cfg_deinit(enc_cfg);
+
+    if (ret == MPP_OK) {
+        LOG_INFO(TAG, "Encoder fps reconfigured: %d -> %d", fps_, new_fps);
+        fps_ = new_fps;
+        return true;
+    }
+    LOG_WARN(TAG, "Encoder fps reconfigure failed: %d", ret);
+    return false;
+}
+
 EncodedPacketPtr MppEncoder::encode(int dma_fd, int width, int height,
                                      int hor_stride, int ver_stride,
                                      uint32_t pts) {
@@ -252,3 +277,4 @@ EncodedPacketPtr MppEncoder::encode(int dma_fd, int width, int height,
     encode_count_.fetch_add(1, std::memory_order_relaxed);
     return encoded;
 }
+

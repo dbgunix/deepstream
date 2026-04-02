@@ -14,8 +14,13 @@ ByteTracker::ByteTracker(int fps, int track_buffer,
     , high_thresh_(high_thresh)
     , match_thresh_(match_thresh)
     , max_time_lost_(static_cast<int>(fps / 30.0f * track_buffer))
+    , track_buffer_(track_buffer)
     , frame_id_(0)
 {}
+
+void ByteTracker::reconfigure_fps(int new_fps) {
+    max_time_lost_ = static_cast<int>(new_fps / 30.0f * track_buffer_);
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // IoU 计算（两 tlbr 框）
@@ -356,3 +361,4 @@ std::vector<STrack> ByteTracker::update(const std::vector<DetectBox> &detections
               
     return result;
 }
+

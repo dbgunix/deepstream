@@ -1,15 +1,8 @@
 cmake --build build -j$(nproc) && \
   ./build/DeepStream \
-  --fps 30 \
- --enable-tracking \
-  --infer-workers 36 \
+  --fps 25 \
+  --infer-workers 18 \
   --count-classes 0 \
-  --input "rtsp://localhost:8554/live/test" \
-  --input "rtsp://localhost:8554/live/test" \
-  --input "rtsp://localhost:8554/live/test" \
-  --input "rtsp://localhost:8554/live/test" \
-  --input "rtsp://localhost:8554/live/test" \
-  --input "rtsp://localhost:8554/live/test" \
-  --input "rtsp://localhost:8554/live/test" \
-  --input "rtsp://localhost:8554/live/test" \
+  --enable-tracking \
+  --count-line-ch0 "0.3,0.3,0.7,0.3;0.3,0.7,0.7,0.7;0.3,0.3,0.3,0.7;0.7,0.3,0.7,0.7" \
   --input "rtsp://localhost:8554/live/test"

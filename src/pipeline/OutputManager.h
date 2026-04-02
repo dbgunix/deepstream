@@ -111,6 +111,14 @@ private:
         mutable std::mutex flow_mu;
         FlowStats flow_snap;
 
+        // ── fps 自动检测（从 PTS 间隔推算实际帧率）───────────────────────────
+        int      actual_fps{0};         // 检测到的实际帧率（0=未检测）
+        bool     fps_detected{false};
+        uint32_t prev_detect_pts{0};
+        int      detect_frame_count{0};
+        int      detect_valid_count{0};
+        uint64_t detect_pts_sum{0};
+
         // ── 重排序缓存 ────────────────────────────────────────────────────────
         uint64_t last_pts{0};                    // 上一帧推流的 PTS
         uint64_t pts_offset{0};                  // 累计的 PTS 偏移量（用于平滑处理视频循环）
@@ -131,3 +139,4 @@ private:
     std::atomic<bool>     running_{false};
     std::atomic<uint64_t> push_total_{0};
 };
+
