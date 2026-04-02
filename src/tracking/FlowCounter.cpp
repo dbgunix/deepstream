@@ -176,26 +176,40 @@ void FlowCounter::update(const std::vector<STrack> &tracks, int frame_id,
     }
 
     if (n_lines == 0 && n_regions == 0) {
-      // ── 全局模式：面积/位移变化启发式统计
+      // ── 全局模式：面积/位移变化启发式统计（三态：IN / OUT / 中性）
+      float area_ratio = (area - h.first_area) / std::max(h.first_area, 1e-6f);
+      float y_dist = cy - h.first_y;
+
+      // 每帧持续更新方向（用于 OSD 颜色）
+      // 当面积和位移信号矛盾时保持上一帧方向，避免检测噪声导致跳变
+      if (t.tracklet_len >= 5) {
+        bool sig_in  = (area_ratio > 0.05f) || (y_dist > 0.02f);
+        bool sig_out = (area_ratio < -0.05f) || (y_dist < -0.02f);
+
+        if (sig_in && !sig_out) {
+          h.last_direction = 1;   // IN：靠近摄像头
+        } else if (sig_out && !sig_in) {
+          h.last_direction = -1;  // OUT：远离摄像头
+        } else if (!sig_in && !sig_out) {
+          h.last_direction = 0;   // 中性：基本不动或横向移动
+        }
+        // sig_in && sig_out：信号矛盾（噪声），保持上一帧方向不变
+      }
+
+      // 统计计数只做一次（中性视为 OUT）
       if (!h.counted && t.tracklet_len >= 10) {
-        float area_ratio = (area - h.first_area) / std::max(h.first_area, 1e-6f);
-        float y_dist = cy - h.first_y;  // 归一化坐标，直接是帧高百分比
-
         auto &c = global_cnt_[t.label];
-        bool is_in = (area_ratio > 0.05f) || (y_dist > 0.02f);
-
-        if (is_in) {
+        if (h.last_direction == 1) {
           c.first++;
-          h.last_direction = 1;
         } else {
           c.second++;
-          h.last_direction = -1;
         }
         h.counted = true;
 
         LOG_DEBUG("FlowCounter",
                   "Global Track[%d] cls[%d] %s (area_ratio=%.3f y_dist=%.3f frames=%d)",
-                  t.track_id, t.label, (is_in ? "IN" : "OUT"),
+                  t.track_id, t.label,
+                  (h.last_direction == 1 ? "IN" : (h.last_direction == -1 ? "OUT" : "NEUTRAL")),
                   area_ratio, y_dist, t.tracklet_len);
       }
     }

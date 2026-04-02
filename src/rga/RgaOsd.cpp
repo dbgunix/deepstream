@@ -505,15 +505,14 @@ DmaBuf *RgaOsd::draw_combined(const DecodedFramePtr &frame,
             uint32_t c = class_color(t.label);
             (void)c; // Ignore unused 'c' if not converting exact RGB to YUV for simplicity
             
-            // 用颜色区分 IN 和 OUT 状态
-            uint8_t py = 200, pcb = 120, pcr = 120; // 默认灰色
+            // 用颜色区分方向：IN=红色, OUT=绿色, 中性(不动/横走)=橙色
+            uint8_t py, pcb, pcr;
             if (t.direction == 1) { 
-                py = 76; pcb = 84; pcr = 255;  // IN = 红色
+                py = 76; pcb = 84; pcr = 255;    // IN = 红色
             } else if (t.direction == -1) {
-                py = 149; pcb = 43; pcr = 21;  // OUT = 绿色
+                py = 149; pcb = 43; pcr = 21;    // OUT = 绿色
             } else {
-                if (t.label == 0) { py=180; pcb=40; pcr=200; } // Person
-                else if (t.label == 2) { py=160; pcb=200; pcr=40; } // Car
+                py = 178; pcb = 53; pcr = 192;   // 中性 = 橙色
             }
 
             int x1 = static_cast<int>(t.x1 * sx);
