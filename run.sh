@@ -1,15 +1,7 @@
 cmake --build build -j$(nproc) && \
   ./build/DeepStream \
-  --fps 25 \
-  --infer-workers 12 \
+  --fps 30 \
+ --enable-tracking \
+  --infer-workers 3 \
   --count-classes 0 \
-  --enable-tracking \
-  --input "rtsp://localhost:8554/live/test?transport=tcp" \
-  --input "rtsp://localhost:8554/live/test?transport=tcp" \
-  --input "rtsp://localhost:8554/live/test?transport=tcp" \
-  --input "rtsp://localhost:8554/live/test?transport=tcp" \
-  --input "rtsp://localhost:8554/live/test?transport=tcp" \
-  --input "rtsp://localhost:8554/live/test?transport=tcp" \
-  --input "rtsp://localhost:8554/live/test?transport=tcp" \
-  --input "rtsp://localhost:8554/live/test?transport=tcp" \
-  --input "rtsp://localhost:8554/live/test?transport=tcp"
+  --input "rtsp://localhost:8554/realsense"
