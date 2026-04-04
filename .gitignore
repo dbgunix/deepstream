@@ -6,4 +6,5 @@ media/*
 !media/c3_1080.mp4
 models/*
 !models/person5_n_relu.rknn
+!models/person5_s_relu.rknn
 !models/person5_labels.txt
