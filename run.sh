@@ -1,9 +1,13 @@
 cmake --build build -j$(nproc) && \
   ./build/DeepStream \
-  --fps 25 \
+  --fps 30 \
+  --model ./models/person5_s_relu.rknn \
   --infer-workers 18 \
+  --infer-interval 2 \
+  --conf 0.5 \
   --count-classes 0 \
   --enable-tracking \
+  --encode-queue-size 64 \
   --input "rtsp://localhost:8554/live/test" \
   --input "rtsp://localhost:8554/live/test" \
   --input "rtsp://localhost:8554/live/test" \

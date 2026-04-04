@@ -182,10 +182,24 @@ void InferWorkerPool::worker_thread_fn(int worker_idx) {
                 bool ok = w.infer.infer(rgb_buf, lb, frame->width, frame->height, boxes);
 
                 if (ok) {
-                    result->detections     = std::move(boxes);
-                    result->has_detections = true;
-                    w.infer_count.fetch_add(1, std::memory_order_relaxed);
-                    if (!result->detections.empty()) {
+                    // ── 类别过滤（在存入 Cache 和回调前完成，避免 Data Race）────────
+                    if (!cfg_.count_classes.empty() && !boxes.empty()) {
+                        std::vector<DetectBox> filtered;
+                        filtered.reserve(boxes.size());
+                        for (const auto &b : boxes) {
+                            bool found = false;
+                            for (int c : cfg_.count_classes) {
+                                if (b.class_id == c) { found = true; break; }
+                            }
+                            if (found) filtered.push_back(b);
+                        }
+                        boxes = std::move(filtered);
+                    }
+
+                    if (!boxes.empty()) {
+                        result->detections     = std::move(boxes);
+                        result->has_detections = true;
+                        w.infer_count.fetch_add(1, std::memory_order_relaxed);
                         LOG_DEBUG(TAG, "ch%d frame %llu: found %zu detections", 
                                   ch, (unsigned long long)frame->seq, result->detections.size());
                     }

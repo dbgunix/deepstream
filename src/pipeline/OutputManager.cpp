@@ -310,25 +310,6 @@ void OutputManager::on_infer_result(InferResultPtr result) {
   if (!result)
     return;
 
-  // ── 类别过滤（统一入口过滤，兼容 tracking/draw/merge）──────────────────
-  if (!cfg_.count_classes.empty() && !result->detections.empty()) {
-    std::vector<DetectBox> filtered;
-    for (const auto &b : result->detections) {
-      bool found = false;
-      for (int c : cfg_.count_classes) {
-        if (b.class_id == c) {
-          found = true;
-          break;
-        }
-      }
-      if (found)
-        filtered.push_back(b);
-    }
-    result->detections = std::move(filtered);
-    if (result->detections.empty())
-      result->has_detections = false;
-  }
-
   if (mode_ == OutputMode::MERGE) {
     if (result_cache_) {
       result_cache_->update(result->channel_id, result);

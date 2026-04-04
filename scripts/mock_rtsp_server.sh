@@ -30,8 +30,8 @@ sleep 2
 echo "Starting ffmpeg to push mock streams..."
 #VIDEO_SRC="${SCRIPT_DIR}/../media/sample_720p.mp4"
 #VIDEO_SRC="${SCRIPT_DIR}/../media/people-detection.mp4"
-VIDEO_SRC="${SCRIPT_DIR}/../media/c3_1080.mp4"
-#VIDEO_SRC="${SCRIPT_DIR}/../media/03.mp4"
+#VIDEO_SRC="${SCRIPT_DIR}/../media/c3_1080.mp4"
+VIDEO_SRC="${SCRIPT_DIR}/../media/05.mp4"
 #VIDEO_SRC="${SCRIPT_DIR}/../media/44.mp4"
 
 if [ ! -f "$VIDEO_SRC" ]; then
