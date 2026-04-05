@@ -95,17 +95,6 @@ stracks_to_objs(const std::vector<STrack> &tracks,
     o.score = t.score;
     o.tracklet_len = t.tracklet_len;
 
-    // 提取 y
-    // 轴的卡尔曼滤波速度分量，大于某个正数值说明正在向下走（IN/靠近相机）
-    // 适当给一个 0.2f 的死区过滤噪声
-    float vy = t.kf_state.mean[5];
-    if (vy > 0.2f)
-      o.direction = 1; // IN (红色)
-    else if (vy < -0.2f)
-      o.direction = -1; // OUT (绿色)
-    else
-      o.direction = 0; // 停滞或轻微抖动
-
     objs.push_back(o);
   }
   LOG_DEBUG("OutputManager",
@@ -527,19 +516,22 @@ void OutputManager::encode_thread_fn(int channel_id) {
     DmaBuf *osd_buf = nullptr;
     uint64_t t_trk0 = now_us();
     if (ch.tracker) {
+      constexpr int kPredictGracePeriod = 5;
       std::vector<STrack> tracks;
       if (result->has_detections) {
-        // 推理帧：运行完整 ByteTrack update
+        ch.no_detect_streak = 0;
         LOG_DEBUG(TAG, "ch%d frame %llu passing %zu detections to ByteTracker",
                   channel_id, (unsigned long long)fid,
                   result->detections.size());
         tracks = ch.tracker->update(result->detections, fid);
         LOG_DEBUG(TAG, "ch%d frame %llu ByteTracker returned %zu tracks",
                   channel_id, (unsigned long long)fid, tracks.size());
+      } else if (result->was_inferred && ++ch.no_detect_streak > kPredictGracePeriod) {
+        // 连续多帧推理都没检测到目标，目标确实已离开，正式清理轨迹
+        tracks = ch.tracker->update({}, fid);
       } else {
-        // 跳帧：仅 Kalman 预测维持轨迹平滑
+        // 跳帧或宽限期内的短暂漏检：Kalman 预测维持轨迹平滑
         ch.tracker->predict_only();
-        // 返回当前激活轨迹（使用预测位置）
         for (auto *t : ch.tracker->active_tracks()) {
           tracks.push_back(*t);
         }
@@ -613,8 +605,42 @@ void OutputManager::encode_thread_fn(int channel_id) {
         }
       }
 
-      // 将穿越/进出方向同步到 TrackedObject（用于 OSD 着色）
+      // ── 方向判定（EMA 平滑 + 迟滞切换）──────────────────────────────────
       auto tracked_objs = stracks_to_objs(tracks, cfg_.count_classes);
+      {
+        constexpr float kAlpha = 0.2f;         // EMA 系数（~5帧窗口）
+        constexpr float kThresh = 0.6f;        // 切换方向阈值（对称迟滞）
+        constexpr int   kMinFrames = 8;        // Kalman 收敛前不做判定
+
+        for (auto &o : tracked_objs) {
+          if (o.tracklet_len < kMinFrames) continue;
+
+          float raw_vy = 0.f;
+          for (const auto &t : tracks) {
+            if (t.track_id == o.track_id) { raw_vy = t.kf_state.mean[5]; break; }
+          }
+
+          auto &ds = ch.track_dir[o.track_id];
+          ds.vy_ema += kAlpha * (raw_vy - ds.vy_ema);
+
+          if      (ds.vy_ema >  kThresh) ds.direction =  1;
+          else if (ds.vy_ema < -kThresh) ds.direction = -1;
+
+          o.direction = ds.direction;
+        }
+
+        // 低频 GC：每 200 帧清理一次已消失的轨迹
+        if (fid % 200 == 0 && ch.track_dir.size() > 100) {
+          for (auto it = ch.track_dir.begin(); it != ch.track_dir.end(); ) {
+            bool alive = false;
+            for (const auto &o : tracked_objs) {
+              if (o.track_id == it->first) { alive = true; break; }
+            }
+            if (!alive) it = ch.track_dir.erase(it); else ++it;
+          }
+        }
+      }
+      // FlowCounter 方向覆盖（绊线/ROI 穿越具有更高语义优先级）
       if (ch.counter) {
         for (auto &o : tracked_objs) {
           int dir = ch.counter->crossing_direction(o.track_id);
@@ -711,6 +737,22 @@ void OutputManager::encode_thread_fn(int channel_id) {
     }
 
     if (encoded) {
+      // ── 推流限速：防止重排序缓冲区突发释放导致网络流量不均 ──
+      {
+          uint64_t now = now_us();
+          if (ch.last_push_us > 0) {
+              uint64_t frame_interval = 1000000u / static_cast<uint64_t>(
+                  std::max(1, effective_fps));
+              int64_t elapsed = static_cast<int64_t>(now - ch.last_push_us);
+              if (elapsed >= 0 && static_cast<uint64_t>(elapsed) < frame_interval) {
+                  auto wait = frame_interval - static_cast<uint64_t>(elapsed);
+                  if (wait > 2000)
+                      std::this_thread::sleep_for(std::chrono::microseconds(wait));
+              }
+          }
+          ch.last_push_us = now_us();
+      }
+
       ch.stats.push_bytes.fetch_add(encoded->data.size(),
                                     std::memory_order_relaxed);
       ch.pusher.push(encoded);

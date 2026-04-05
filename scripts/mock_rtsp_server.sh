@@ -28,29 +28,59 @@ MTX_PID=$!
 sleep 2
 
 echo "Starting ffmpeg to push mock streams..."
-#VIDEO_SRC="${SCRIPT_DIR}/../media/sample_720p.mp4"
-#VIDEO_SRC="${SCRIPT_DIR}/../media/people-detection.mp4"
-#VIDEO_SRC="${SCRIPT_DIR}/../media/c3_1080.mp4"
-VIDEO_SRC="${SCRIPT_DIR}/../media/05.mp4"
-#VIDEO_SRC="${SCRIPT_DIR}/../media/44.mp4"
+VIDEO_SRC=(
+    "${SCRIPT_DIR}/../media/11.mp4"
+    "${SCRIPT_DIR}/../media/22.mp4"
+    "${SCRIPT_DIR}/../media/33.mp4"
+    "${SCRIPT_DIR}/../media/44.mp4"
+#    "${SCRIPT_DIR}/../media/55.mp4"
+#    "${SCRIPT_DIR}/../media/66.mp4"
+#    "${SCRIPT_DIR}/../media/77.mp4"
+)
 
-if [ ! -f "$VIDEO_SRC" ]; then
-    # if sample_720p.mp4 is not there, pick any available mp4
-    VIDEO_SRC=$(ls "${SCRIPT_DIR}/../media/"*.mp4 2>/dev/null | head -n 1)
+# If array is empty or files don't exist, try to find some defaults
+VALID_SRCS=()
+for src in "${VIDEO_SRC[@]}"; do
+    if [ -f "$src" ]; then
+        VALID_SRCS+=("$src")
+    fi
+done
+
+if [ ${#VALID_SRCS[@]} -eq 0 ]; then
+    echo "No valid video sources found in array, searching in media directory..."
+    # Read up to 4 mp4 files into the array
+    while IFS= read -r line; do
+        VALID_SRCS+=("$line")
+    done < <(ls "${SCRIPT_DIR}/../media/"*.mp4 2>/dev/null | head -n 4)
 fi
 
-echo "Using video source: $VIDEO_SRC"
-ffmpeg -re -stream_loop -1 -i "$VIDEO_SRC" -c copy -f rtsp rtsp://localhost:8554/live/test > ffmpeg.log 2>&1 &
-FFMPEG_PID=$!
+if [ ${#VALID_SRCS[@]} -eq 0 ]; then
+    echo "Error: No mp4 files found in ${SCRIPT_DIR}/../media/"
+    exit 1
+fi
 
-echo "Mock RTSP server running at rtsp://localhost:8554/live/test"
+FFMPEG_PIDS=()
+echo "Starting streams:"
+for i in "${!VALID_SRCS[@]}"; do
+    SRC="${VALID_SRCS[$i]}"
+    STREAM_ID="test${i}"
+    URL="rtsp://localhost:8554/live/${STREAM_ID}"
+    echo "  [$i] $URL <- $(basename "$SRC")"
+    ffmpeg -re -stream_loop -1 -i "$SRC" -c copy -f rtsp "$URL" > "ffmpeg_${STREAM_ID}.log" 2>&1 &
+    FFMPEG_PIDS+=($!)
+done
+
 echo "Press Ctrl+C to stop"
 
 cleanup() {
     echo "Stopping servers..."
-    kill $FFMPEG_PID 2>/dev/null || true
+    for pid in "${FFMPEG_PIDS[@]}"; do
+        kill $pid 2>/dev/null || true
+    done
     kill $MTX_PID 2>/dev/null || true
-    wait $FFMPEG_PID 2>/dev/null || true
+    for pid in "${FFMPEG_PIDS[@]}"; do
+        wait $pid 2>/dev/null || true
+    done
     wait $MTX_PID 2>/dev/null || true
 }
 

@@ -47,6 +47,8 @@ bool MppEncoder::init(const Config &cfg) {
         height_ = cfg.output_height;
         fps_    = cfg.fps;
     }
+    bitrate_ = cfg.encode_bitrate;
+    gop_     = cfg.encode_gop;
     // 注意：如果是通过 encode -> init 调用的，此时 width_ 和 height_ 已经被探测到了。
 
     MPP_RET ret = mpp_create(&ctx_, &mpi_);
@@ -200,14 +202,12 @@ EncodedPacketPtr MppEncoder::encode(int dma_fd, int width, int height,
     if (width != width_ || height != height_) {
         LOG_INFO(TAG, "Resolution change detected: %dx%d -> %dx%d",
                  width_, height_, width, height);
-        // 保存旧的配置
         Config cfg;
-        cfg.output_width  = width;
-        cfg.output_height = height;
-        cfg.fps           = fps_;
-        // 码率和 GOP 等通常保持不变或按比例缩放，这里演示简单重设
-        cfg.encode_bitrate = 4000000; // 对应 config.h 默认
-        cfg.encode_gop     = 60;
+        cfg.output_width   = width;
+        cfg.output_height  = height;
+        cfg.fps            = fps_;
+        cfg.encode_bitrate = bitrate_;
+        cfg.encode_gop     = gop_;
         
         destroy();
         if (!init(cfg)) {

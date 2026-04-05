@@ -472,6 +472,7 @@ DmaBuf *RgaOsd::draw_combined(const DecodedFramePtr &frame,
         if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
             LOG_WARN("RgaOsd", "Invalid dimensions: src %dx%d -> dst %dx%d, skipping RGA",
                      src_w, src_h, dst_w, dst_h);
+            pool_.release(out);
             return nullptr;
         }
 

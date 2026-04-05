@@ -90,6 +90,7 @@ struct InferResult {
     int                    channel_id{0};  // 来源通道号
     bool                   has_detections{false};
     bool                   is_dropped{false}; // 是否因队列满被丢弃（用于顺序重排逻辑）
+    bool                   was_inferred{false}; // NPU 是否实际执行了推理（区分跳帧与空结果）
 };
 using InferResultPtr = std::shared_ptr<InferResult>;
 

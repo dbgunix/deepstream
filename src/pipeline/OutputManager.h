@@ -106,6 +106,14 @@ private:
         std::unique_ptr<ByteTracker>  tracker;   // nullptr = 未启用
         std::unique_ptr<FlowCounter>  counter;   // nullptr = 无计数线
         int frame_id_seq{0};                     // 本通道帧序号（推理/预测共用）
+        int no_detect_streak{0};                 // 连续推理无检测帧数（用于 predict_only 宽限期）
+
+        // ── 方向平滑（EMA + 迟滞）─────────────────────────────────────────
+        struct TrackDirState {
+            float vy_ema{0.f};
+            int   direction{0};
+        };
+        std::unordered_map<int, TrackDirState> track_dir;
 
         // 最新流量计数快照（供 stats 线程读取）
         mutable std::mutex flow_mu;
@@ -118,6 +126,9 @@ private:
         int      detect_frame_count{0};
         int      detect_valid_count{0};
         uint64_t detect_pts_sum{0};
+
+        // ── 推流限速 ──────────────────────────────────────────────────────────
+        uint64_t last_push_us{0};                // 上一帧推流的 wall-clock (us)
 
         // ── 重排序缓存 ────────────────────────────────────────────────────────
         uint64_t last_pts{0};                    // 上一帧推流的 PTS

@@ -58,6 +58,8 @@ private:
     int width_{0};
     int height_{0};
     int fps_{30};
+    int bitrate_{4000000};
+    int gop_{60};
     int hor_stride_{0};
     int ver_stride_{0};
 

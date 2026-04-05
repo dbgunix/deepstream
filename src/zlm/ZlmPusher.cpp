@@ -20,12 +20,6 @@ bool ZlmPusher::start(const Config &cfg, const std::string &stream_name) {
     app_         = cfg.output_app;
     stream_name_ = stream_name.empty() ? cfg.output_stream : stream_name;
 
-    mk_config zlm_cfg{};
-    zlm_cfg.ini_is_path = 1;
-    zlm_cfg.ini         = cfg.zlm_ini_path.c_str();
-    zlm_cfg.log_level   = cfg.log_level;
-    mk_env_init(&zlm_cfg);
-
     if (!init_media_source()) return false;
 
     LOG_INFO(TAG, "Push streams (stream=%s):", stream_name_.c_str());
