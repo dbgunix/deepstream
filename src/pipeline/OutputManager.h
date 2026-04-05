@@ -127,9 +127,6 @@ private:
         int      detect_valid_count{0};
         uint64_t detect_pts_sum{0};
 
-        // ── 推流限速 ──────────────────────────────────────────────────────────
-        uint64_t last_push_us{0};                // 上一帧推流的 wall-clock (us)
-
         // ── 重排序缓存 ────────────────────────────────────────────────────────
         uint64_t last_pts{0};                    // 上一帧推流的 PTS
         uint64_t pts_offset{0};                  // 累计的 PTS 偏移量（用于平滑处理视频循环）

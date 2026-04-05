@@ -630,7 +630,7 @@ void OutputManager::encode_thread_fn(int channel_id) {
         }
 
         // 低频 GC：每 200 帧清理一次已消失的轨迹
-        if (fid % 200 == 0 && ch.track_dir.size() > 100) {
+        if (fid % 200 == 0 && !ch.track_dir.empty()) {
           for (auto it = ch.track_dir.begin(); it != ch.track_dir.end(); ) {
             bool alive = false;
             for (const auto &o : tracked_objs) {
@@ -737,22 +737,6 @@ void OutputManager::encode_thread_fn(int channel_id) {
     }
 
     if (encoded) {
-      // ── 推流限速：防止重排序缓冲区突发释放导致网络流量不均 ──
-      {
-          uint64_t now = now_us();
-          if (ch.last_push_us > 0) {
-              uint64_t frame_interval = 1000000u / static_cast<uint64_t>(
-                  std::max(1, effective_fps));
-              int64_t elapsed = static_cast<int64_t>(now - ch.last_push_us);
-              if (elapsed >= 0 && static_cast<uint64_t>(elapsed) < frame_interval) {
-                  auto wait = frame_interval - static_cast<uint64_t>(elapsed);
-                  if (wait > 2000)
-                      std::this_thread::sleep_for(std::chrono::microseconds(wait));
-              }
-          }
-          ch.last_push_us = now_us();
-      }
-
       ch.stats.push_bytes.fetch_add(encoded->data.size(),
                                     std::memory_order_relaxed);
       ch.pusher.push(encoded);
