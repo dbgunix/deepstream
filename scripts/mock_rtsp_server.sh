@@ -33,9 +33,6 @@ VIDEO_SRC=(
     "${SCRIPT_DIR}/../media/22.mp4"
     "${SCRIPT_DIR}/../media/33.mp4"
     "${SCRIPT_DIR}/../media/44.mp4"
-#    "${SCRIPT_DIR}/../media/55.mp4"
-#    "${SCRIPT_DIR}/../media/66.mp4"
-#    "${SCRIPT_DIR}/../media/77.mp4"
 )
 
 # If array is empty or files don't exist, try to find some defaults

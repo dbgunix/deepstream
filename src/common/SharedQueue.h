@@ -83,6 +83,14 @@ public:
         max_size_ = max_size;
     }
 
+    // 丢弃队列中所有积压帧（用于初始化完成后清空启动期间堆积的旧帧）
+    size_t drain() {
+        std::lock_guard<std::mutex> lk(mu_);
+        size_t n = q_.size();
+        while (!q_.empty()) q_.pop();
+        return n;
+    }
+
     size_t size() const {
         std::lock_guard<std::mutex> lk(mu_);
         return q_.size();

@@ -164,6 +164,8 @@ struct MultiStreamPipeline::WindowData {
         uint64_t dec_drop{0};
         double   dec_drop_pct{0};
         LatencyTracker::Snapshot dec_lat;
+        int      current_occupancy{0}; // 方案 C：当前人数
+        int      peak_occupancy{0};    // 方案 C：窗口峰值
     };
     std::vector<ChInfo> channels;
 
@@ -202,6 +204,8 @@ struct MultiStreamPipeline::WindowData {
         // 流量计数
         bool has_flow{false};
         int  active_tracks{0};
+        int  current_occupancy{0}; // 当前人数
+        int  peak_occupancy{0};    // 窗口峰值
         struct FlowLine {
             std::string name;
             int in_window{0};
@@ -442,6 +446,13 @@ void MultiStreamPipeline::report_window(double elapsed_sec) {
     LOG_INFO(STAG, "%s", SEP);
 
     // ── 1. 各输入通道 ─────────────────────────────────────────────────────────
+    // 提前获取一次输出快照（含原子计数），供 channel 循环和后续输出序列化共用
+    // 注意：snapshot_channel_outputs() 会重置延迟采样器，只能调用一次
+    std::vector<OutputManager::ChannelOutSnap> out_snaps_all;
+    if (output_mgr_.output_mode() == OutputMode::INDEPENDENT) {
+        out_snaps_all = output_mgr_.snapshot_channel_outputs();
+    }
+
     for (int i = 0; i < num_channels_; ++i) {
         auto &ch = *channels_[i];
 
@@ -469,6 +480,15 @@ void MultiStreamPipeline::report_window(double elapsed_sec) {
         ci.dec_fps = dec_fps; ci.dec_total = dec_now;
         ci.dec_drop = drop_d; ci.dec_drop_pct = drop_pct;
         ci.dec_lat = dec_lat;
+
+        // 从已采集的快照中提取人数统计
+        for (const auto& os : out_snaps_all) {
+            if (os.ch_id == i) {
+                ci.current_occupancy = os.current_occupancy;
+                ci.peak_occupancy = os.peak_occupancy;
+                break;
+            }
+        }
         wd.channels.push_back(ci);
 
         const std::string &url = cfg_.input_urls[i];
@@ -480,11 +500,13 @@ void MultiStreamPipeline::report_window(double elapsed_sec) {
         LOG_INFO(STAG, "  │  Decode   : %-12s  total=%-8llu  drop=%llu(%.1f%%)",
                  fmt_rate(dec_fps).c_str(), static_cast<unsigned long long>(dec_now),
                  static_cast<unsigned long long>(drop_d), drop_pct);
-        if (dec_lat.valid())
+        if (dec_lat.valid()) {
             LOG_INFO(STAG, "  │  Decode-lat: %s%s",
                      dec_lat.summary().c_str(), dec_lat.hist_str().c_str());
-        else
+        } else {
             LOG_INFO(STAG, "  │  Decode-lat: no_data");
+        }
+        
         LOG_INFO(STAG, "  └─────────────────────────────────────────────────────────────");
     }
 
@@ -560,7 +582,8 @@ void MultiStreamPipeline::report_window(double elapsed_sec) {
                                           : std::vector<FlowStats>{};
 
     if (output_mgr_.output_mode() == OutputMode::INDEPENDENT) {
-        auto out_snaps = output_mgr_.snapshot_channel_outputs();
+        // 复用已在 channel 循环前采集的快照，避免重复调用导致计数器被清零
+        auto &out_snaps = out_snaps_all;
         LOG_INFO(STAG, "  ┌─ Output  [INDEPENDENT  %d streams]",
                  static_cast<int>(out_snaps.size()));
         for (auto &os : out_snaps) {
@@ -588,6 +611,8 @@ void MultiStreamPipeline::report_window(double elapsed_sec) {
                 LOG_INFO(STAG, "  │         E2E(dec→push): %s%s",
                          os.e2e.summary().c_str(), os.e2e.hist_str().c_str());
 
+            LOG_INFO(STAG, "  │         Occupancy    : current=%d  peak=%d", os.current_occupancy, os.peak_occupancy);
+
             // 流量计数（窗口 delta + 累计 total）
             WindowData::OutChInfo oci;
             oci.id = idx; oci.fps = push_fps;
@@ -596,6 +621,8 @@ void MultiStreamPipeline::report_window(double elapsed_sec) {
             oci.drop = os.dropped_cumul; oci.drop_pct = drop_pct;
             oci.q_depth = os.queue_depth; oci.q_max = os.queue_max;
             oci.enc_lat = os.enc; oci.trk_lat = os.trk; oci.e2e_lat = os.e2e;
+            oci.current_occupancy = os.current_occupancy; // 赋值当前人数
+            oci.peak_occupancy = os.peak_occupancy;       // 赋值峰值人数
 
             // 找该通道的流量快照
             const FlowStats *fs_ptr = nullptr;
@@ -865,6 +892,11 @@ void MultiStreamPipeline::write_json_file(const WindowData &d) const {
             if (oc.trk_lat.valid()) j.kv_lat("track_ms",  oc.trk_lat);
             if (oc.e2e_lat.valid()) j.kv_lat("e2e_ms",    oc.e2e_lat);
 
+            j.push_obj("occupancy")
+              .kv("current", oc.current_occupancy)
+              .kv("peak",    oc.peak_occupancy)
+              .pop();
+
             // 流量计数
             if (oc.has_flow) {
                 j.push_obj("flow")
@@ -956,4 +988,3 @@ void MultiStreamPipeline::write_json_file(const WindowData &d) const {
     f.close();
     LOG_INFO(STAG, "Stats written → %s", path.c_str());
 }
-

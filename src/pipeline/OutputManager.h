@@ -58,6 +58,8 @@ public:
         LatencyTracker::Snapshot enc;  // 本周期编码延迟（已重置）
         LatencyTracker::Snapshot trk;  // 本周期跟踪延迟（已重置）
         LatencyTracker::Snapshot e2e;  // 本周期全链路延迟（decode_done → push，已重置）
+        int      current_occupancy{0}; 
+        int      peak_occupancy{0};    
     };
     std::vector<ChannelOutSnap> snapshot_channel_outputs();
 
@@ -127,14 +129,20 @@ private:
         int      detect_valid_count{0};
         uint64_t detect_pts_sum{0};
 
-        // ── 重排序缓存 ────────────────────────────────────────────────────────
-        uint64_t last_pts{0};                    // 上一帧推流的 PTS
-        uint64_t pts_offset{0};                  // 累计的 PTS 偏移量（用于平滑处理视频循环）
-        uint64_t last_raw_pts{0};                // 上一次收到的原始 PTS
+        // ── PTS 平滑 ─────────────────────────────────────────────────────────
+        uint64_t last_raw_pts{0};
+        uint64_t last_out_pts{0};
+        int64_t  pts_offset{0};
+
+        // ── 序列重排 ─────────────────────────────────────────────────────────
+        uint64_t next_seq{0};
         std::mutex reorder_mu;
         std::map<uint64_t, InferResultPtr> reorder_map;
-        uint64_t next_seq{0};
         std::deque<DmaBuf*> osd_history;         // 延迟释放显存队列（解决硬件读写竞争）
+
+        // 方案 C 人数统计（原子变量）
+        std::atomic<int> current_detect_count{0};
+        std::atomic<int> window_peak_detect_count{0};
     };
     std::vector<std::unique_ptr<ChannelOutput>> channels_;
 

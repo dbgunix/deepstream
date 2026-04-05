@@ -1,9 +1,13 @@
 *.log
+*.json
 build
 *.cache
 tests/mock_server
 media/*
-!media/c3_1080.mp4
+!media/11.mp4
+!media/22.mp4
+!media/33.mp4
+!media/44.mp4
 models/*
 !models/person5_n_relu.rknn
 !models/person5_s_relu.rknn

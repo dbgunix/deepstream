@@ -64,7 +64,10 @@ void FlowCounter::update(const std::vector<STrack> &tracks, int frame_id,
     region_active_inside_.assign(n_regions, 0);
 
   for (const auto &t : tracks) {
-    if (!t.is_activated || t.tracklet_len < 2)
+    if (!t.is_activated) continue;
+
+    // 全局启发式模式需要积累足够多帧才有意义，绊线/ROI 模式不需要此限制
+    if (n_lines == 0 && n_regions == 0 && t.tracklet_len < 2)
       continue;
 
     float cx = (t.tlwh[0] + t.tlwh[2] * 0.5f) / tw;
@@ -126,7 +129,9 @@ void FlowCounter::update(const std::vector<STrack> &tracks, int frame_id,
 
         if (old_sign * new_sign < 0.f) {
           auto &cnt = lines_[li].cnt[t.label];
-          if (old_sign > 0.f) {
+          // old_sign < 0：目标原在线的上方（Y 较小），向下穿越（Y 增大）= IN
+          // old_sign > 0：目标原在线的下方（Y 较大），向上穿越（Y 减小）= OUT
+          if (old_sign < 0.f) {
             cnt.first++;
             h.last_direction = 1;
           } else {

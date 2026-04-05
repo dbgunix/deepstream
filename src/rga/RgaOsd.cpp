@@ -513,6 +513,10 @@ DmaBuf *RgaOsd::draw_combined(const DecodedFramePtr &frame,
             } else if (t.direction == -1) {
                 py = 149; pcb = 43; pcr = 21;    // OUT = 绿色
             } else {
+                // 这个修改只应在单独的绊线模式下生效，不能影响 ROI 模式和全局模式
+                if (!lines.empty() && regions.empty()) {
+                    continue; 
+                }
                 py = 178; pcb = 53; pcr = 192;   // 中性 = 橙色
             }
 

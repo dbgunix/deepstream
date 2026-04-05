@@ -309,6 +309,14 @@ void OutputManager::on_infer_result(InferResultPtr result) {
       return;
     auto &ch = *channels_[ch_id];
 
+    // 方案 C：更新实时人数统计
+    int count = static_cast<int>(result->detections.size());
+    ch.current_detect_count.store(count, std::memory_order_relaxed);
+
+    // 竞争更新 5s 窗口峰值
+    int prev_peak = ch.window_peak_detect_count.load(std::memory_order_relaxed);
+    while (count > prev_peak && !ch.window_peak_detect_count.compare_exchange_weak(prev_peak, count));
+
     // ── 序列重排 ─────────────────────────────────────────────────────────
     {
       std::lock_guard<std::mutex> lg(ch.reorder_mu);
@@ -608,23 +616,35 @@ void OutputManager::encode_thread_fn(int channel_id) {
       // ── 方向判定（EMA 平滑 + 迟滞切换）──────────────────────────────────
       auto tracked_objs = stracks_to_objs(tracks, cfg_.count_classes);
       {
-        constexpr float kAlpha = 0.2f;         // EMA 系数（~5帧窗口）
-        constexpr float kThresh = 0.6f;        // 切换方向阈值（对称迟滞）
-        constexpr int   kMinFrames = 8;        // Kalman 收敛前不做判定
+        // kAlpha：EMA 系数；kThreshH/L：归一化速度阈值（相对目标高度）
+        // mean[5] 单位是 像素/帧，÷ h 后得到归一化速度（无量纲）
+        // 静止目标 Kalman 速度噪声约 h/160/帧 → 归一化后约 0.006/帧
+        // 行走目标归一化速度约 0.03~0.15，故 H=0.03 可区分运动与静止
+        constexpr float kAlpha     = 0.2f;   // EMA 系数（~5帧窗口）
+        constexpr float kThreshH   = 0.03f;  // 触发切换阈值（归一化速度，相对目标高度）
+        constexpr int   kMinFrames = 20;     // Kalman 收敛前不做判定
 
         for (auto &o : tracked_objs) {
           if (o.tracklet_len < kMinFrames) continue;
 
-          float raw_vy = 0.f;
+          float raw_vy = 0.f, raw_h = 1.f;
           for (const auto &t : tracks) {
-            if (t.track_id == o.track_id) { raw_vy = t.kf_state.mean[5]; break; }
+            if (t.track_id == o.track_id) {
+              raw_vy = t.kf_state.mean[5];
+              raw_h  = std::max(t.kf_state.mean[3], 1.f);
+              break;
+            }
           }
 
-          auto &ds = ch.track_dir[o.track_id];
-          ds.vy_ema += kAlpha * (raw_vy - ds.vy_ema);
+          // 归一化：速度 ÷ 目标高度，消除目标大小/距离差异
+          float norm_vy = raw_vy / raw_h;
 
-          if      (ds.vy_ema >  kThresh) ds.direction =  1;
-          else if (ds.vy_ema < -kThresh) ds.direction = -1;
+          auto &ds = ch.track_dir[o.track_id];
+          ds.vy_ema += kAlpha * (norm_vy - ds.vy_ema);
+
+          // 死区迟滞：|vy_ema| > kThreshH 才切换，死区内保持上一帧方向
+          if      (ds.vy_ema >  kThreshH) ds.direction =  1;
+          else if (ds.vy_ema < -kThreshH) ds.direction = -1;
 
           o.direction = ds.direction;
         }
@@ -642,9 +662,15 @@ void OutputManager::encode_thread_fn(int channel_id) {
       }
       // FlowCounter 方向覆盖（绊线/ROI 穿越具有更高语义优先级）
       if (ch.counter) {
+        bool line_mode = ch.counter->has_lines();
         for (auto &o : tracked_objs) {
           int dir = ch.counter->crossing_direction(o.track_id);
-          if (dir != 0) o.direction = dir;
+          if (dir != 0) {
+            o.direction = dir;
+          } else if (line_mode) {
+            // 绊线模式下未穿越前保持橙色（direction=0），不显示 EMA 预测方向
+            o.direction = 0;
+          }
         }
       }
 
@@ -697,29 +723,21 @@ void OutputManager::encode_thread_fn(int channel_id) {
     int enc_hs = osd_buf ? osd_buf->hor_stride : frame->hor_stride;
     int enc_vs = osd_buf ? osd_buf->ver_stride : frame->ver_stride;
 
-    // ── PTS 偏移补偿保护（解决视频循环播放衔接处的晃动） ────────────────────────
+    // ── PTS 平滑（跟随源 PTS，仅在循环接缝处补偿）──────────────────────
     uint64_t raw_pts = frame->pts;
     int effective_fps = (ch.actual_fps > 0) ? ch.actual_fps : cfg_.fps;
-    
-    // 如果原始时戳大幅下降（>1秒），判定为视频循环衔接点
-    if (ch.last_raw_pts > 0 && raw_pts + 1000 < ch.last_raw_pts) {
-        uint32_t interval = 1000u / static_cast<uint32_t>(effective_fps);
-        ch.pts_offset = ch.last_pts + interval - raw_pts;
-        LOG_INFO("OutputManager", "ch%d: Video loop detected, applying offset compensation (new offset: %llu)",
-                 channel_id, (unsigned long long)ch.pts_offset);
+    uint32_t nominal_interval = 1000u / static_cast<uint32_t>(std::max(effective_fps, 1));
+
+    if (ch.last_raw_pts > 0 && raw_pts + 500 < ch.last_raw_pts) {
+        // 源 PTS 大幅回退 → 视频循环接缝，用上一帧输出 PTS + 一帧间隔作为新起点
+        ch.pts_offset = ch.last_out_pts + nominal_interval - raw_pts;
     }
     ch.last_raw_pts = raw_pts;
 
     uint64_t cur_pts = raw_pts + ch.pts_offset;
-
-    // 基础单调性兜底（应对极小的时戳乱序）
-    if (ch.last_pts > 0 && cur_pts <= ch.last_pts) {
-        LOG_WARN("OutputManager", "ch%d PTS fixup: raw_pts=%llu cur_pts=%llu <= last_pts=%llu, forcing +1",
-                 channel_id, (unsigned long long)raw_pts,
-                 (unsigned long long)cur_pts, (unsigned long long)ch.last_pts);
-        cur_pts = ch.last_pts + 1;
-    }
-    ch.last_pts = cur_pts;
+    if (cur_pts <= ch.last_out_pts)
+        cur_pts = ch.last_out_pts + 1;
+    ch.last_out_pts = cur_pts;
 
     const uint64_t t_enc0 = now_us();
     EncodedPacketPtr encoded =
@@ -772,6 +790,11 @@ OutputManager::snapshot_channel_outputs() {
     s.enc = ch.encode_latency.snapshot_and_reset();
     s.trk = ch.track_latency.snapshot_and_reset();
     s.e2e = ch.stats.e2e_latency.snapshot_and_reset();
+    
+    // 方案 C：从原子变量提取人数并重置峰值
+    s.current_occupancy = ch.current_detect_count.load(std::memory_order_relaxed);
+    s.peak_occupancy = ch.window_peak_detect_count.exchange(0, std::memory_order_relaxed);
+    
     snaps.push_back(s);
   }
   return snaps;
